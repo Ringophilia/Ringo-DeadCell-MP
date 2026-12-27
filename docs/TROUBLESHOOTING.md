@@ -4,7 +4,7 @@
 
 ## Before anything else
 
-- Every player needs **the same version** of RingoMP. A different version may connect and then fall out of step.
+- Every player needs **the same version** of RingoMP. Version 0.5.0 uses a different door protocol from 0.4.0. Install the same ZIP on every PC.
 - The newest log is in `Dead Cells\coremod\logs`. Lines from this mod start with `RINGO`. Please attach that file to any [issue](https://github.com/Ringophilia/Ringo-DeadCell-MP/issues) you open.
 
 ## The game closes right after starting
@@ -12,6 +12,12 @@
 - **Steam must be running** before you start `DeadCellsModding.exe`. If the log says `Steam init failed`, start Steam and try again.
 - The DCCM folder in the game folder must be called exactly `coremod`.
 - Check that DCCM itself starts without RingoMP: move `coremod\mods\RingoMP` out and start again. If it still closes, the problem is in the DCCM install.
+
+## The game closes during a run
+
+1. Record the time, level, player count, your role and the last action before the exit. Keep the timestamped file under `coremod\logs` before starting another game.
+2. If the game log ends abruptly, look for `588650` at the same time in `logs\gameprocess_log.txt` under your Steam installation. The exit code can help identify the process. It cannot establish a cause on its own.
+3. If the problem repeats, include the steps, mod and DCCM versions, and the relevant excerpts from both players. Redact account identifiers, private paths and addresses before posting.
 
 ## There is no Multiplayer entry in the main menu
 
@@ -21,21 +27,32 @@
 
 ## My friend cannot see my room
 
-- New rooms are **friends only**, and you have to be Steam friends. To make a room anyone can find, press `P` before creating it, or in the room as its owner.
-- Press `R` in the room list to refresh. Friends' rooms show up once Steam has told the game what your friends are playing, which can take a few seconds.
-- A full or locked room still shows, but nobody can join it. The owner unlocks it with `L`.
-- Inviting with `I` opens the Steam overlay. If nothing shows, check that the Steam overlay is enabled for Dead Cells.
+- New rooms are **friends only** by default. You must be Steam friends. To open a room to everyone, change **New rooms** before creating it, or choose **Manage room** and **Make public** as the host.
+- Choose **Refresh the list**, or wait for the 10-second refresh. **Show all rooms** clears the friends filter. **Browse rooms** appears for longer lists.
+- Full and locked rooms cannot be selected. Free up a slot or ask the host to choose **Unlock room** in **Manage room**.
+- **Invite a friend** opens the Steam overlay. If the action is missing, check whether the room is full or locked. If Steam cannot display the overlay, check the game's Steam properties.
+
+## Why do I still see rooms after a failed refresh?
+
+The last successful list stays visible while a new search is pending or unavailable. A room may have closed since then. Refresh again before joining. **Back** keeps you in your current room. Leaving, removing a player and replacing an existing run require confirmation. **Cancel** restores the previous selection.
 
 ## We are in the same room but never connect
 
-- The link goes through Steam, with Steam's relays when a direct connection fails, so no ports need to be opened.
-- The room shows "Connecting to the host..." until the link is up. If it stays there for more than a minute, everyone should leave the room and the owner should create a new one.
-- A VPN or a strict firewall that blocks Steam's networking can stop the link. Try without the VPN.
+- The link uses Steam relays if a direct connection fails. No manual port forwarding is required.
+- The game connects to the host before exchanging progress. If the host does not respond, try joining again from the list. Clients only see their round-trip time to the host. No value appears until a measurement is available.
+- Check that Steam is online and that the VPN or firewall allows the game to connect.
 
-## Pressing S or C does nothing
+## I cannot find the start options
 
-- Only the room's owner starts runs, and only at the title screen.
-- Right after joining, the games exchange their progress first. The message "Still syncing with your partner" goes away after a moment.
+- Only the host can start a run from the title screen. A host can start alone. With teammates in the room, wait until everyone connects and exchanges progress.
+- **Continue the saved run** is available when a run exists. To keep it, cancel the prompt that appears when starting a new run.
+- The pause-menu lobby lets you manage the room and open the guide during play.
+
+## Stuck at a door or unable to rescue a player
+
+- The counter at the top shows how many players are gathered at your door. Press interact again or walk away to cancel. If the other players chose a different exit, agree on one door.
+- Stand close to a downed player and hold interact for 1.5 seconds. Releasing, moving away or changing targets resets the progress bar. After 30 seconds the player returns in the next level.
+- When several teammates stand together their labels collapse into one row of numbers. Their names reappear as they move apart.
 
 ## My friend joined and is walking through levels on their own
 

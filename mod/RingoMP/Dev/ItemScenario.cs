@@ -67,6 +67,10 @@ namespace RingoMP.Dev
             }
             KeepTargetAlive();
             KeepMainAlive();
+            if (subject is RemoteHero { Downed: true } downed)
+            {
+                downed.Revive(downed.maxLife);
+            }
             subject.life = subject.maxLife;
             if (repositionTime > RepositionSeconds)
             {
@@ -157,12 +161,12 @@ namespace RingoMP.Dev
             }
             catch (Exception e)
             {
-                Record("GIVE-ERROR " + e.Message.Split('\n')[0]);
+                Record("GIVE-ERROR " + e.Message.Split('\n')[0], "error");
                 NextItem();
             }
         }
 
-        void Record(string outcome) =>
-            File.AppendAllText(resultsFile, $"{pending[index][0]}\t{pending[index][1]}\tok\t{dealt}\t{outcome}\n");
+        void Record(string outcome, string status = "ok") =>
+            File.AppendAllText(resultsFile, $"{pending[index][0]}\t{pending[index][1]}\t{status}\t{dealt}\t{outcome}\n");
     }
 }

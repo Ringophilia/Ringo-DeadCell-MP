@@ -16,17 +16,25 @@ namespace RingoMP
     /// rooms there are; inside one it shows who is there, with the owner's choices.
     public sealed class Lobby
     {
-        const double ListRefreshSeconds = 10;
+        // Callbacks invalidate immediately. Sample game state at a modest rate when idle.
+        const double StateInterval = 0.15;
 
         readonly SteamLobby lobby;
         readonly NetSession net;
         readonly ILogger log;
         readonly bool logPages = Environment.GetEnvironmentVariable("RINGO_PANEL_LOG") == "1";
-        readonly Dictionary<DefaultPause, object> pauseEntries = new(ReferenceEqualityComparer.Instance);
+        readonly System.Runtime.CompilerServices.ConditionalWeakTable<DefaultPause, object> pauseEntries = new();
+        readonly LobbyNavigation navigation = new();
         LobbyWindow? window;
+        HlAction? playSolo;
+        bool? hasSavedRun;
+        bool checkedSave;
         bool openedAtTitle;
-        string shown = "";
+        LobbyState shown;
         double sinceRefresh;
+        double untilCheck;
+        bool dirty;
+        bool wasInRoom;
         int menuEntries = -1;
 
         public Lobby(SteamLobby lobby, NetSession net, ILogger log)
@@ -43,7 +51,8 @@ namespace RingoMP
                     return orig(self, label, callback, help, enabled, position);
                 }
                 menuEntries = 1;
-                var entry = orig(self, Translations.Get(Phrase.MenuSinglePlayer).AsHaxeString(), callback, help, enabled, position);
+                var entry = orig(self, Translations.Get(Phrase.MenuSinglePlayer).AsHaxeString(),
+                    new HlAction(() => RequestSolo(self, callback)), help, enabled, position);
                 orig(self, Translations.Get(Phrase.MenuMultiplayer).AsHaxeString(), new HlAction(() => OpenAtTitle(self)),
                     Translations.Get(Phrase.MenuMultiplayerHelp).AsHaxeString(), enabled, position);
                 log.Information("RINGO title menu has its multiplayer entry");
@@ -51,9 +60,9 @@ namespace RingoMP
             };
             Hook_DefaultPause.update += (orig, self) =>
             {
-                if (!pauseEntries.ContainsKey(self))
+                if (!pauseEntries.TryGetValue(self, out _))
                 {
-                    pauseEntries[self] = AddPauseEntry(self);
+                    pauseEntries.Add(self, AddPauseEntry(self));
                     LastPause = self;
                 }
                 orig(self);
@@ -61,6 +70,7 @@ namespace RingoMP
         }
 
         public bool IsOpen => window is { destroyed: false };
+        internal LobbyWindow? Window => window;
 
         /// For tests: the pause menu seen last, its entry, and the choices a player makes.
         public DefaultPause? LastPause { get; private set; }
@@ -77,8 +87,14 @@ namespace RingoMP
         void OnMainMenu(Hook_TitleScreen.orig_mainMenu orig, TitleScreen self)
         {
             menuEntries = 0;
-            orig(self);
-            menuEntries = -1;
+            try
+            {
+                orig(self);
+            }
+            finally
+            {
+                menuEntries = -1;
+            }
         }
 
         /// Tests open it, as nobody can press a key in a game on a hidden desktop.
@@ -90,14 +106,26 @@ namespace RingoMP
             }
         }
 
-        void OpenAtTitle(TitleScreen title)
+        internal void RequestSolo(TitleScreen title, HlAction play)
+        {
+            if (!lobby.InRoom && lobby.Pending == null)
+            {
+                play.Invoke();
+                return;
+            }
+            OpenAtTitle(title, lobby.Pending == null ? play : null);
+        }
+
+        void OpenAtTitle(TitleScreen title, HlAction? afterLeave = null)
         {
             if (IsOpen)
             {
                 return;
             }
-            lobby.Refresh();
             openedAtTitle = true;
+            playSolo = afterLeave;
+            hasSavedRun = title.user?.hasMainGame();
+            checkedSave = hasSavedRun.HasValue;
             Show(null);
             // As the game does for its options: the title steps back while the window is up.
             title.blur(Ref<double>.Null, Ref<double>.Null);
@@ -110,19 +138,25 @@ namespace RingoMP
             {
                 return;
             }
-            lobby.Refresh();
             openedAtTitle = false;
+            playSolo = null;
+            hasSavedRun = null;
             pause.root.visible = false;
             Show(pause);
         }
 
         void Show(Pause? pause)
         {
-            shown = Key(Page());
-            window = LobbyWindow.Open(pause, Page);
-            sinceRefresh = 0;
-            log.Information("RINGO lobby window open, {n} entries", Page().Count);
-            LogPage();
+            navigation.Reset();
+            lobby.Refresh(manual: false);
+            shown = ReadState();
+            wasInRoom = shown.InRoom;
+            var page = BuildPage(shown);
+            window = LobbyWindow.Open(pause, page, Choose, NavigateBack);
+            sinceRefresh = untilCheck = 0;
+            dirty = false;
+            log.Information("RINGO lobby window open, {n} actions", page.Entries.Count);
+            LogPage(page);
         }
 
         /// The pause menu keeps its choices in a list it walks with the pad and the
@@ -151,13 +185,51 @@ namespace RingoMP
             return entry;
         }
 
+        LobbyState ReadState()
+        {
+            if (openedAtTitle && lobby.IsOwner && !checkedSave && playSolo == null)
+            {
+                // The title normally loads its user only after Play. Inspect the
+                // selected slot once, and never change the title's user or save.
+                checkedSave = true;
+                try
+                {
+                    hasSavedRun = dc.tool.Save.Class.tryLoad.Invoke()?.hasMainGame() ?? false;
+                }
+                catch (Exception e)
+                {
+                    log.Warning("RINGO could not inspect the selected save: {reason}", e.Message);
+                }
+            }
+            return new(lobby.Rooms, lobby.Members, lobby.RoomId, lobby.IsOwner, openedAtTitle,
+                lobby.IsPublic, lobby.Locked, lobby.Refreshing, lobby.RefreshFailed, lobby.Pending, lobby.Message,
+                net.Connected, net.LinkDown, net.ReadyToStart, net.Players, net.LevelId, hasSavedRun);
+        }
+
+        LobbyPage BuildPage(LobbyState state, Choice? focused = null)
+        {
+            if (playSolo == null)
+            {
+                return navigation.Build(state, focused);
+            }
+            return new LobbyPage(state, Translations.Get(Phrase.LeaveForSolo),
+            [
+                new(new(LobbyAction.Cancel), Translations.Get(Phrase.ActionCancel)),
+                new(new(LobbyAction.Confirm), Translations.Get(Phrase.ActionLeaveRoom), Danger: true),
+            ], false, true, false, null);
+        }
+
         public void Update(double dt)
         {
+            if (lobby.ShowRequested)
+            {
+                lobby.ShowRequested = false;
+                Open();
+            }
             if (window == null)
             {
                 return;
             }
-            // A run the host started carries the client out of the title, window and all.
             if (window.destroyed || (openedAtTitle && !AtTitle))
             {
                 if (!window.destroyed)
@@ -165,141 +237,139 @@ namespace RingoMP
                     window.destroy();
                 }
                 window = null;
+                playSolo = null;
                 return;
             }
+
             sinceRefresh += dt;
-            if (!lobby.InRoom && sinceRefresh >= ListRefreshSeconds)
+            if (!lobby.InRoom && (wasInRoom || sinceRefresh >= LobbyNavigation.RefreshSeconds))
             {
                 sinceRefresh = 0;
-                lobby.Refresh();
+                lobby.Refresh(manual: false);
             }
-            var page = Page();
-            var key = Key(page);
-            if (key != shown)
+            wasInRoom = lobby.InRoom;
+            untilCheck -= dt;
+            if (!dirty && untilCheck > 0)
             {
-                shown = key;
-                window.Refresh();
-                LogPage();
+                return;
+            }
+            untilCheck = StateInterval;
+            var state = ReadState();
+            if (dirty || state != shown)
+            {
+                // Do not rebuild the native widget array from inside its own click handler.
+                var restore = dirty ? navigation.Restore : null;
+                if (state.RoomId != shown.RoomId)
+                {
+                    playSolo = null;
+                }
+                dirty = false;
+                shown = state;
+                var page = BuildPage(state, restore ?? window.Focused);
+                window.Refresh(page, restore);
+                LogPage(page);
             }
         }
 
-        static string Key(IReadOnlyList<LobbyEntry> page) => string.Join("\n", page.Select(e => $"{e.Heading}|{e.Label}|{e.Detail}"));
-
-        void LogPage()
+        void LogPage(LobbyPage page)
         {
             if (logPages)
             {
-                log.Information("RINGO lobby page, cursor on {c}:\n{p}", window?.curWidgetId, shown);
+                log.Information("RINGO lobby {h}, cursor on {c}: {p} {e}", page.Heading, window?.curWidgetId,
+                    string.Join(" / ", page.Entries.Select(e => e.Label)), page.Error);
             }
         }
 
-        /// What the host starts here, the partner joins by itself.
-        void Launch(LaunchMode mode)
+        bool NavigateBack()
         {
-            // The title takes its menu back first, so a refused start leaves it as it was.
-            window?.onQuit();
-            window = null;
-            dc.Main.Class.ME.launchGame(mode, null, null);
+            playSolo = null;
+            if (!navigation.Back())
+            {
+                return false;
+            }
+            dirty = true;
+            return true;
         }
 
         void Back() => window?.onQuit();
 
-        IReadOnlyList<LobbyEntry> Page()
+        void Choose(Choice choice)
         {
-            var page = lobby.InRoom ? RoomPage() : ListPage();
-            if (lobby.Message is { } message)
+            if (dirty || !IsOpen || shown.RoomId != lobby.RoomId || shown.Owner != lobby.IsOwner)
             {
-                page.Insert(1, new LobbyEntry(Translations.Get(message)));
+                return;
             }
-            page.Add(new LobbyEntry(Translations.Get(Phrase.ActionBack), null, Back));
-            return page;
-        }
-
-        List<LobbyEntry> ListPage()
-        {
-            var page = new List<LobbyEntry>
+            dirty = true;
+            if (playSolo is { } play)
             {
-                new(Translations.Get(lobby.Refreshing ? Phrase.ListRefreshing : Phrase.PanelRooms), Heading: true),
-            };
-            var rooms = lobby.Rooms;
-            if (rooms.Count == 0 && !lobby.Refreshing)
-            {
-                page.Add(new LobbyEntry(Translations.Get(Phrase.ListEmpty)));
-            }
-            foreach (var room in rooms)
-            {
-                var state = room.InRun ? Translations.Get(Phrase.ListPlaying, room.Level) : Translations.Get(Phrase.ListWaiting);
-                var id = room.Id;
-                page.Add(new LobbyEntry($"{Translations.Drawable(room.Name)}   {room.Members}/{room.Capacity}", state, () => lobby.Join(id), Id: $"room {id}"));
-            }
-            page.Add(new LobbyEntry("", Heading: true));
-            page.Add(new LobbyEntry(Translations.Get(Phrase.ActionCreateRoom), Translations.Get(Phrase.ActionCreateRoomHelp), lobby.Create));
-            page.Add(new LobbyEntry(Translations.Get(Phrase.ActionRefresh), null, lobby.Refresh));
-            page.Add(new LobbyEntry(Translations.Get(lobby.IsPublic ? Phrase.NewRoomsPublic : Phrase.NewRoomsFriends),
-                Translations.Get(Phrase.NewRoomsHelp), lobby.TogglePublic, Id: "new rooms"));
-            return page;
-        }
-
-        List<LobbyEntry> RoomPage()
-        {
-            var page = new List<LobbyEntry> { new(Translations.Get(Phrase.PanelRoom), Heading: true) };
-            var members = lobby.Members();
-            foreach (var (name, owner, _) in members)
-            {
-                var shownName = Translations.Drawable(name);
-                page.Add(new LobbyEntry(owner ? Translations.Get(Phrase.MemberHost, shownName) : shownName, owner ? LinkState() : null));
-            }
-            if (StartHint() is { Length: > 0 } hint)
-            {
-                page.Add(new LobbyEntry(hint));
-            }
-            page.Add(new LobbyEntry("", Heading: true));
-            if (lobby.IsOwner && AtTitle)
-            {
-                page.Add(new LobbyEntry(Translations.Get(Phrase.ActionStartRun), null, () => Launch(new LaunchMode.NewGame(false, false))));
-                page.Add(new LobbyEntry(Translations.Get(Phrase.ActionContinueRun), null, () => Launch(new LaunchMode.LoadSave())));
-                page.Add(new LobbyEntry(Translations.Get(Phrase.ActionDailyRun), Translations.Get(Phrase.ActionDailyRunHelp),
-                    () => Launch(new LaunchMode.NewScoringGame())));
-            }
-            page.Add(new LobbyEntry(Translations.Get(Phrase.ActionInvite), Translations.Get(Phrase.ActionInviteHelp), lobby.Invite));
-            if (lobby.IsOwner)
-            {
-                foreach (var (name, owner, id) in members.Where(m => !m.Owner))
+                var confirmed = choice.Action == LobbyAction.Confirm;
+                if (confirmed)
                 {
-                    page.Add(new LobbyEntry(Translations.Get(Phrase.ActionKickPlayer, Translations.Drawable(name)), null, () => lobby.Kick(id)));
+                    lobby.Leave();
                 }
-                page.Add(new LobbyEntry(Translations.Get(lobby.Locked ? Phrase.RoomLocked : Phrase.RoomOpen), Translations.Get(Phrase.LockHelp), lobby.ToggleLocked, Id: "lock"));
-                page.Add(new LobbyEntry(Translations.Get(Phrase.ActionVisibility,
-                    Translations.Get(lobby.IsPublic ? Phrase.VisibilityPublic : Phrase.VisibilityFriends)), Translations.Get(Phrase.VisibilityHelp), lobby.TogglePublic, Id: "visibility"));
+                Back();
+                if (confirmed)
+                {
+                    play.Invoke();
+                }
+                return;
             }
-            page.Add(new LobbyEntry(Translations.Get(lobby.IsOwner ? Phrase.ActionCloseRoom : Phrase.ActionLeaveRoom), null, lobby.Leave));
-            return page;
+            if (navigation.Navigate(choice) is not { } selected)
+            {
+                return;
+            }
+            switch (selected.Action)
+            {
+                case LobbyAction.Create:
+                    lobby.Create();
+                    break;
+                case LobbyAction.Refresh:
+                    sinceRefresh = 0;
+                    lobby.Refresh();
+                    break;
+                case LobbyAction.Visibility:
+                    lobby.TogglePublic();
+                    break;
+                case LobbyAction.Join:
+                    lobby.JoinListed(selected.Target);
+                    break;
+                case LobbyAction.Invite:
+                    lobby.Invite();
+                    break;
+                case LobbyAction.Lock:
+                    lobby.ToggleLocked();
+                    break;
+                case LobbyAction.Kick:
+                    lobby.Kick(selected.Target);
+                    break;
+                case LobbyAction.Leave:
+                    lobby.Leave();
+                    break;
+                case LobbyAction.NewRun:
+                    Launch(new LaunchMode.NewGame(false, false));
+                    break;
+                case LobbyAction.Continue:
+                    Launch(new LaunchMode.LoadSave());
+                    break;
+                case LobbyAction.Daily:
+                    Launch(new LaunchMode.NewScoringGame());
+                    break;
+                case LobbyAction.Back:
+                    Back();
+                    break;
+            }
         }
 
-        string LinkState()
+        void Launch(LaunchMode mode)
         {
-            if (net.Connected)
+            // Recheck on the activation frame. A slow join must leave the menu in place.
+            if (!AtTitle || !ReadState().CanStart)
             {
-                return Translations.Get(Phrase.StateConnected);
+                return;
             }
-            if (net.LinkDown)
-            {
-                return Translations.Get(Phrase.StateReconnecting);
-            }
-            return Translations.Get(lobby.IsOwner ? Phrase.StateWaitingForPlayer : Phrase.StateConnecting);
-        }
-
-        string StartHint()
-        {
-            if (!net.Connected)
-            {
-                return "";
-            }
-            if (net.InRun)
-            {
-                return Translations.Get(Phrase.HintLevel, net.LevelId ?? "");
-            }
-            return Translations.Get(lobby.IsOwner ? Phrase.HintPartnerReady : Phrase.HintWaitingForHost);
+            window?.onQuit();
+            window = null;
+            dc.Main.Class.ME.launchGame(mode, null, null);
         }
     }
 }

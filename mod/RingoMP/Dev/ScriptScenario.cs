@@ -31,7 +31,7 @@ namespace RingoMP.Dev
 
         protected override bool CanStart => net.ReadyToStart;
 
-        protected override bool CanSpawnRemote => session.Remote != null;
+        protected override bool CanSpawnRemote => Session.Remote != null;
 
         protected override bool SpawnsRemote => false;
 
@@ -56,7 +56,7 @@ namespace RingoMP.Dev
             waitingFor = script!.MoveNext() ? script.Current : null;
             if (waitingFor == null)
             {
-                Log.Information("RINGO {role} {name} result: failures={f}", role, name, failures);
+                Log.Information("RINGO {role} {name} result: failures={f}", role, ScenarioName, failures);
                 Finish();
             }
         }
@@ -94,6 +94,14 @@ namespace RingoMP.Dev
                 failures++;
             }
             Log.Information("RINGO {role} CHECK {r}: {c}", role, passed ? "ok" : "FAILED", what);
+        }
+
+        protected void Picture(string label)
+        {
+            if (Environment.GetEnvironmentVariable("RINGO_SNAPSHOT") is { Length: > 0 } folder)
+            {
+                Snapshot.Request(Path.Combine(folder, $"{ScenarioName}-{Net.Slot}-{label}.png"), Log);
+            }
         }
 
         protected List<Exit> Doors()

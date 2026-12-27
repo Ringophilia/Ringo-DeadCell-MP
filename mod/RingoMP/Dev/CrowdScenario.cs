@@ -134,6 +134,12 @@ namespace RingoMP.Dev
             if (Net.Slot < present - 1)
             {
                 yield return Expect("waiting at the door", () => Net.Gathering.LocalWaiting);
+                yield return Expect("gathering shows the right party size",
+                    () => Net.Gathering.Total == present && Net.Gathering.ReadyAtDoor >= 1);
+                if (Net.Slot == 1)
+                {
+                    Picture($"gather-{present}");
+                }
                 yield return Seconds(HoldSeconds);
                 Check("nobody leaves before everyone is there", ReferenceEquals(CurrentGame.curLevel, CurrentLevel));
             }

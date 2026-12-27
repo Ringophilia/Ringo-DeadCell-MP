@@ -25,14 +25,27 @@ namespace RingoMP.Net
         int ownBossCells;
         bool silentPretence;
         bool sent;
+        bool retainedRun;
 
         /// What everyone else has is known, and they know this player's.
         public bool Ready
         {
             get
             {
-                var slots = others().ToList();
-                return sent && slots.Count > 0 && slots.All(peers.ContainsKey);
+                if (!sent)
+                {
+                    return false;
+                }
+                var any = false;
+                foreach (var slot in others())
+                {
+                    any = true;
+                    if (!peers.ContainsKey(slot))
+                    {
+                        return false;
+                    }
+                }
+                return any;
             }
         }
         public int LockedForSession => lockedForSession.Count;
@@ -90,7 +103,48 @@ namespace RingoMP.Net
             }
         }
 
-        public void ForgetPeer(int slot) => peers.Remove(slot);
+        public void ForgetPeer(int slot)
+        {
+            if (peers.Remove(slot) && Game.Class.ME == null)
+            {
+                Settle();
+            }
+        }
+
+        /// Links can change in an existing run. Keep that run's generation
+        /// rules until the title, including when Steam elects a new host.
+        public void Reset()
+        {
+            NewLink();
+            JoiningRun = false;
+            unlockedHere.Clear();
+            if (Game.Class.ME?.hero != null)
+            {
+                retainedRun = true;
+                return;
+            }
+            ClearOverrides();
+        }
+
+        public void EndRun()
+        {
+            if (retainedRun || JoiningRun)
+            {
+                sent = false;
+                JoiningRun = false;
+                ClearOverrides();
+            }
+        }
+
+        void ClearOverrides()
+        {
+            retainedRun = false;
+            lockedForSession.Clear();
+            lockedForSession.UnionWith(pretendLacking);
+            grantedByRun.Clear();
+            sessionBossCells = null;
+            BossCells = 0;
+        }
 
         /// Sent before a run can start, or to whoever joins one. Before a run the game
         /// has no save loaded for itself, so this reads its own copy.
@@ -114,7 +168,18 @@ namespace RingoMP.Net
                     unlockedHere.Add(item.itemId.ToString());
                 }
             }
-            var told = silentPretence ? unlockedHere : unlockedHere.Except(pretendLacking).Except(lockedForSession).ToHashSet();
+            // At the title each player advertises their own save, independent of
+            // who was in the last room. During play they advertise this run.
+            var told = silentPretence ? unlockedHere : unlockedHere.Except(pretendLacking).ToHashSet();
+            if (running)
+            {
+                told.ExceptWith(lockedForSession);
+                told.UnionWith(grantedByRun);
+            }
+            else
+            {
+                sessionBossCells = null;
+            }
             ownBossCells = user.br_numActivated();
             send(Packet.Build(PacketType.Progress, w =>
             {
@@ -131,7 +196,7 @@ namespace RingoMP.Net
         public void OnPeerProgress(int slot, BinaryReader reader)
         {
             var bossCells = reader.ReadInt32();
-            var count = reader.ReadInt32();
+            var count = reader.ReadCount(16384);
             var unlocked = new HashSet<string>(count);
             for (var i = 0; i < count; i++)
             {
@@ -143,7 +208,7 @@ namespace RingoMP.Net
 
         void Settle()
         {
-            if (peers.Count == 0 || !sent)
+            if (!sent)
             {
                 return;
             }
@@ -152,16 +217,20 @@ namespace RingoMP.Net
             {
                 lockedForSession.Clear();
                 lockedForSession.UnionWith(unlockedHere.Except(host.Unlocked));
+                grantedByRun.Clear();
                 grantedByRun.UnionWith(host.Unlocked.Except(unlockedHere));
                 sessionBossCells = host.BossCells;
             }
             else if (!JoiningRun && Game.Class.ME == null)
             {
-                foreach (var (bossCells, unlocked) in peers.Values)
+                lockedForSession.Clear();
+                lockedForSession.UnionWith(pretendLacking);
+                grantedByRun.Clear();
+                foreach (var (_, unlocked) in peers.Values)
                 {
                     lockedForSession.UnionWith(unlockedHere.Except(unlocked));
                 }
-                sessionBossCells = System.Math.Min(ownBossCells, peers.Values.Min(p => p.BossCells));
+                sessionBossCells = peers.Count == 0 ? null : System.Math.Min(ownBossCells, peers.Values.Min(p => p.BossCells));
             }
             BossCells = sessionBossCells ?? ownBossCells;
             log.Information("RINGO session progress: {b} boss cells, {l} of {u} unlocks set aside, {g} granted",

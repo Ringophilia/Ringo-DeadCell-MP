@@ -33,8 +33,16 @@ namespace RingoMP.Dev
                 Link.Cut(forGood: false);
             }
             yield return Expect("this game saw the link go down", () => Net.LinkDown || !Net.Transport.Connected, LinkBackSeconds);
+            Check("a down link has no stale ping", Link.PingMs(IsClient ? SteamTransport.HostLink : 1) == null);
+            Check("a disconnected hero releases all input", Remote.Away && Remote.Input.HeldMask == 0);
+            yield return Seconds(0.25);
+            Check("a disconnected hero stays hidden after rendering",
+                !Remote.visible && !Remote.spr.visible && Remote.gameplayLabel?.visible != true);
+            Picture("reconnecting");
             yield return Expect("the link came back", () => Net.Transport.Connected && !Net.LinkDown, LinkBackSeconds);
             yield return Expect("the levels still match", () => Net.LevelsMatch, LinkBackSeconds);
+            Check("the reconnected hero is visible", !Remote.Away && Remote.gameplayLabel?.visible == true);
+            Picture("reconnected");
             foreach (var step in StillInStep("after the first cut"))
             {
                 yield return step;
@@ -55,19 +63,33 @@ namespace RingoMP.Dev
 
             Net.GiveUpSeconds = GiveUpSeconds;
             yield return Seconds(CutSettleSeconds);
-            if (IsClient)
+            var wasClient = IsClient;
+            if (wasClient)
             {
+                Net.Life.GoDown();
+                Check("down before the last disconnect", Net.Life.Local == DownState.Rescuable);
                 Link.Cut(forGood: true);
             }
             yield return Expect("gone on alone", () => Net.PeerLeft && Session.Remote == null, LinkBackSeconds);
             Check("this game owns its mobs now", Net.Role == NetRole.Host);
             Check("no mob is left a puppet", Net.Registry!.Mobs.All(m => m.destroyed || !m.aiLocked()));
+            if (wasClient)
+            {
+                var menu = false;
+                Check("no rescue lock after the last partner leaves",
+                    Net.Life.Local == DownState.Standing && !Main.controlsLocked(ref menu) && Main.life > 1);
+            }
             yield return Seconds(SyncSeconds);
             Check("the hero is alive and well", Main.life > 0 && !Main.destroyed);
         }
 
         IEnumerable<Func<bool>> StillInStep(string when)
         {
+            // Sample at the beginning: the host can cut its socket before the
+            // client's three-second observation window ends.
+            var ping = Link.PingMs(IsClient ? SteamTransport.HostLink : 1);
+            Log.Information("RINGO {role} ping {when}: {ms} ms", RoleName, when, ping);
+            Check($"connection has a measured ping {when}", ping >= 0);
             var heroPackets = Net.HeroPackets;
             var mobPackets = Net.MobPackets;
             yield return Seconds(SyncSeconds);

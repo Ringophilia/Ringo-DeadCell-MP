@@ -50,6 +50,27 @@ namespace RingoMP.Dev
             var heroPackets = Net.HeroPackets;
             yield return Seconds(3);
             Check("hero state flows in Boss Rush", Net.HeroPackets > heroPackets);
+
+            var rush = CurrentGame;
+            if (!IsClient)
+            {
+                dc.Main.Class.ME.launchGame(new LaunchMode.NewTrainingGame(false), null, null);
+            }
+            yield return Expect("both players reached training", () =>
+            {
+                var game = CurrentGame;
+                return game != null && !ReferenceEquals(game, rush) && game.isTraining() && Net.LevelsMatch &&
+                    !game.hasCinematic() && Session.Remote?._level != null;
+            }, ModeSeconds);
+            Arrived();
+            Check("training mode is active", Net.Mode.Kind == RunKind.Training && CurrentGame.isTraining());
+            if (IsClient)
+            {
+                Check("training uses the host's seed", CurrentGame.data.gameSeed == Net.Seed);
+            }
+            heroPackets = Net.HeroPackets;
+            yield return Seconds(3);
+            Check("hero state flows in training", Net.HeroPackets > heroPackets);
         }
     }
 }

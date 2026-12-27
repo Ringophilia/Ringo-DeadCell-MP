@@ -98,6 +98,7 @@ namespace RingoMP.Dev
         {
             var level = CurrentGame.curLevel;
             var mobs = Net.Registry!.Mobs.Count;
+            var gear = Net.Items.Shared.ToArray();
             Log.Information("RINGO {role} going through the {t} at {x},{y}", RoleName, door.GetType().Name, door.cx, door.cy);
             foreach (var step in StandAt(door.cx, door.cy).Concat(PressInteract()))
             {
@@ -127,6 +128,7 @@ namespace RingoMP.Dev
             Arrived();
             LogRooms("back");
             Check("the level kept its mobs", Net.Registry!.Mobs.Count == mobs);
+            Check("the level kept its ground gear", gear.Where(d => !d.destroyed).All(d => Net.Items.Shared.Contains(d)));
             heroPackets = Net.HeroPackets;
             var mobPackets = Net.MobPackets;
             yield return Seconds(SyncSeconds);

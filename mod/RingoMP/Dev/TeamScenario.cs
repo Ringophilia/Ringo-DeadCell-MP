@@ -22,6 +22,10 @@ namespace RingoMP.Dev
         const double LandSeconds = 2;
         const int DropOffsetCells = 2;
         const string DroppedItem = "StartSword";
+        const string ActiveAffix = "SurvivalUp";
+        const string InactiveAffix = "BrutalityUp";
+        const int ItemLevel = 3;
+        ItemDrop? remaining;
 
         TeamLife Life => Net.Life;
 
@@ -37,24 +41,32 @@ namespace RingoMP.Dev
             }
         }
 
-        /// The host puts a sword down the way a swap does, the client picks it up.
+        /// Identical weapons may land in the same cell. Only the one picked up
+        /// should disappear, and its level and both affix lists must survive.
         IEnumerable<Func<bool>> TakeAnItem()
         {
             if (!IsClient)
             {
-                var item = InventItem.Class.fromItem.Invoke(DroppedItem.AsHaxeString(), null);
-                Main.inventory.add(item);
-                Main.dropAndUpdateItem(item);
                 var before = Net.Items.SharedCount;
-                new ItemDrop(CurrentGame.curLevel, Main.cx + DropOffsetCells, Main.cy, item, false, Ref<bool>.Null).init();
-                Check("the drop is shared", Net.Items.SharedCount == before + 1);
+                var first = DropSword();
+                remaining = first;
+                var second = DropSword();
+                Check("both drops are shared", Net.Items.SharedCount == before + 2);
+                Net.Items.Replay();
                 yield return Expect("the partner took it from this world too", () => Net.Items.TakenByPeer == 1, ItemHuntSeconds);
+                Check("only the chosen sword left", !first.destroyed && second.destroyed);
                 yield break;
             }
-            yield return Expect("the sword landed in this world too", () => Net.Items.PlacedByPeer == 1, ItemHuntSeconds);
+            yield return Expect("both swords landed in this world too", () => Net.Items.PlacedByPeer == 2, ItemHuntSeconds);
             var drop = Net.Items.LastPlacedByPeer!;
+            var beforePickup = Net.Items.SharedCount;
             // A fresh drop lands first and only then can be picked up.
             yield return Seconds(LandSeconds);
+            Check("replay did not duplicate the drops", Net.Items.PlacedByPeer == 2);
+            var saved = Loadout.Capture(drop.item);
+            Check("a shared item retains its level", saved.Level == ItemLevel);
+            Check("a shared item retains active and inactive affixes",
+                saved.Active.Contains(ActiveAffix) && saved.Inactive.Contains(InactiveAffix));
             foreach (var step in StandAt(drop.cx, drop.cy))
             {
                 yield return step;
@@ -64,7 +76,22 @@ namespace RingoMP.Dev
             Check("the client can reach it", drop.canBeActivated(Main));
             drop.onActivate(Main, false);
             yield return Expect("the client picked it up", () => drop.destroyed);
+            Check("the other sword remains on the client", Net.Items.SharedCount == beforePickup - 1);
             Check("the client carries the sword", Main.inventory.hasItem(DroppedItem.AsHaxeString()));
+        }
+
+        ItemDrop DropSword()
+        {
+            var item = InventItem.Class.fromItem.Invoke(DroppedItem.AsHaxeString(), ItemLevel);
+            Main.inventory.add(item);
+            Main.dropAndUpdateItem(item);
+            item.clearAffixes();
+            var force = true;
+            item.addAffix(ActiveAffix.AsHaxeString(), ref force);
+            item.addInactiveAffix(InactiveAffix.AsHaxeString());
+            var drop = new ItemDrop(CurrentGame.curLevel, Main.cx + DropOffsetCells, Main.cy, item, false, Ref<bool>.Null);
+            drop.init();
+            return drop;
         }
 
         IEnumerable<Func<bool>> Rescue()
@@ -74,6 +101,7 @@ namespace RingoMP.Dev
                 Life.GoDown();
                 Check("the client is down", Life.Local == DownState.Rescuable);
                 yield return Expect("the camera follows the partner", () => ReferenceEquals(CurrentGame.curLevel.viewport.tracked, Remote));
+                Picture("down");
                 yield return Expect("the client stood up", () => Life.Local == DownState.Standing, 20);
                 yield return Expect("the camera is back on the client's hero", () => ReferenceEquals(CurrentGame.curLevel.viewport.tracked, Main));
                 Check("standing up gives half the life back", Main.life == Main.maxLife / 2);
@@ -84,19 +112,39 @@ namespace RingoMP.Dev
             {
                 yield return step;
             }
+            yield return Expect("nearby teammate has a rescue prompt", () => Life.RescueTarget == Remote.Slot);
+            // Drops bounce on landing. Put the test weapon under the rescuer
+            // so an out-of-range item cannot make the focus check pass.
+            remaining!.setPosCase(Main.cx, Main.cy, null, null);
+            remaining.cancelVelocities();
+            Check("test equipment is in range", remaining.canBeActivated(Main));
+            Input.SetHeld(HeroAction.Interact, true);
+            yield return Expect("holding shows progress", () => Life.RescueProgress >= 0.45);
+            Check("rescue takes priority over nearby equipment", Main.focused == null && remaining is { destroyed: false });
+            Check("rescue hides the recycle prompt", remaining?.largeTip?.visible != true && Remote.focused == null);
+            Picture("rescue");
+            Input.SetHeld(HeroAction.Interact, false);
+            yield return Expect("releasing cancels progress", () => Life.RescueProgress == 0);
             Input.SetHeld(HeroAction.Interact, true);
             yield return Seconds(RescueHoldSeconds);
+            Check("finishing the rescue does not recycle equipment", Main.focused == null && remaining is { destroyed: false });
             Input.SetHeld(HeroAction.Interact, false);
             yield return Expect("the host saw the client stand up", () => Life.Peer == DownState.Standing && !Remote.Downed);
+            yield return Expect("normal interaction resumes after release", () => !Main.needReleaseActivate &&
+                Main.focused != null && remaining?.largeTip?.visible == true, 2);
+            // Capture the fully drawn tip rather than its initial fade-in.
+            yield return Seconds(0.25);
+            Picture("released");
         }
 
         IEnumerable<Func<bool>> NextLevelReturn()
         {
-            yield return Seconds(1);
+            yield return Seconds(3);
             if (IsClient)
             {
                 Life.GoDown();
                 yield return Expect("too late for a rescue", () => Life.Local == DownState.WaitingForNextLevel, RescueWindowSeconds + 2);
+                Picture("expired");
             }
             else
             {
@@ -130,7 +178,7 @@ namespace RingoMP.Dev
             var oldGame = CurrentGame;
             if (!IsClient)
             {
-                dc.Main.Class.ME.launchGame(new LaunchMode.NewGame(false, false), null, null);
+                dc.Main.Class.ME!.launchGame(new LaunchMode.NewGame(false, false), null, null);
             }
             yield return Expect("a new run with both players", () => !ReferenceEquals(CurrentGame, oldGame) && Session.Remote != null && Net.LevelsMatch, NextRunSeconds);
         }

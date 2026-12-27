@@ -30,6 +30,7 @@ namespace RingoMP.Dev
         VirtualController input = null!;
         Mob? mob;
         int mobIndex = -1;
+        bool defeated;
         int spawnX, spawnY;
 
         Hero Main => CurrentGame.hero;
@@ -106,11 +107,19 @@ namespace RingoMP.Dev
                     {
                         Log.Information("RINGO {role} result: client life={l} dmgFromHost={d} hitsSent={h} animsSent={s} animsPlayed={p}",
                             role, Main.life, net.DamageTakenFromHost, net.HitsSent, net.AnimsSent, net.AnimsPlayed);
+                        Check("hero updates arrived", net.HeroPackets > 0);
+                        Check("the targeted mob died", defeated);
+                        Check("the mob state stream is active", !IsClient || net.MobPackets > 0);
+                        Check("attack animations synchronized", (IsClient ? net.AnimsPlayed : net.AnimsSent) > 0);
+                        Check("the host reported damage to the client", (IsClient ? net.DamageTakenFromHost : net.HitsSent) > 0);
                         Finish();
                     }
                     break;
             }
         }
+
+        void Check(string description, bool passed) =>
+            Log.Information("RINGO {role} CHECK {result}: {what}", role, passed ? "ok" : "FAILED", description);
 
         /// Both games know the same mobs and the same spawn point, so both pick the same one.
         void PickMob(string? type = null)
@@ -157,6 +166,7 @@ namespace RingoMP.Dev
             var dead = mob == null || mob.destroyed || mob.life <= 0;
             if (elapsed > FightSeconds || dead)
             {
+                defeated = mob != null && dead;
                 input.ReleaseAll();
                 Log.Information("RINGO {role} fight over mob={i} dead={d} life={l} after {t:0.0}s", role, mobIndex, dead, mob?.life, elapsed);
                 PickMob(MeleeMob);

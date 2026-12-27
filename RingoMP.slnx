@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="mod/RingoMP/RingoMP.csproj" />
+  <Project Path="tests/RingoMP.Checks/RingoMP.Checks.csproj" />
+</Solution>

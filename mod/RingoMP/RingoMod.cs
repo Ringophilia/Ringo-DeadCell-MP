@@ -4,6 +4,7 @@ using dc.pr;
 using dc.tool;
 using ModCore.Events.Interfaces.Game;
 using ModCore.Mods;
+using ModCore.Utilities;
 using RingoMP.Dev;
 using RingoMP.Net;
 
@@ -25,27 +26,48 @@ namespace RingoMP
         const double SnapshotAfterSeconds = 8;
 
         CoopSession? session;
+        readonly CoopHud hud = new();
         NetSession? net;
         IScenario? scenario;
         SteamLobby? lobby;
         Lobby? lobbyMenu;
-        PauseLobbyTest? pauseTest;
+        IScenario? menuTest;
         double roomTestSeconds = -1;
         string? roomTest;
         bool startLate;
+        bool testing;
 
         public override void Initialize()
         {
+            Translations.Language = () => Lang.Class.LANG?.ToString() ?? "en";
+            Translations.HasGlyph = letter => Assets.Class.font18?.hasChar(letter) != false;
+            Translations.BiomeName = id =>
+            {
+                dynamic? data = dc.Data.Class.level?.byId?.get(id.AsHaxeString());
+                // CDB names are source strings, including in non-French installs.
+                string? name = data?.name?.ToString();
+                return string.IsNullOrEmpty(name) ? null : Lang.Class.t?.get(name.AsHaxeString(), null)?.ToString() ?? name;
+            };
             session = new CoopSession(Logger);
-            if (Environment.GetEnvironmentVariable(ScenarioVariable) is not { Length: > 0 })
+            var scripted = Environment.GetEnvironmentVariable(ScenarioVariable) is { Length: > 0 };
+            roomTest = scripted ? null : Environment.GetEnvironmentVariable(RoomTestVariable);
+            testing = scripted || roomTest is { Length: > 0 };
+            if (testing)
+            {
+                // Cover the title, the pause menu and late starts as well as scripted runs.
+                Hook__Save.save += (_, _, _) => { };
+                Logger.Information("RINGO test {id}: save writes disabled",
+                    Environment.GetEnvironmentVariable("RINGO_TEST_ID") ?? Environment.ProcessId.ToString());
+            }
+            if (!scripted)
             {
                 net = new NetSession(session, new IdleTransport(), NetRole.Host, Logger, Random.Shared.Next()) { HostLeadsStart = true };
                 lobby = new SteamLobby(Logger, net);
                 lobbyMenu = new Lobby(lobby, net, Logger);
-                roomTest = Environment.GetEnvironmentVariable(RoomTestVariable);
-                if (roomTest == "pause" && Environment.GetEnvironmentVariable("RINGO_SNAPSHOT") is { Length: > 0 } pictures)
+                if (roomTest is "pause" or "menu" && Environment.GetEnvironmentVariable("RINGO_SNAPSHOT") is { Length: > 0 } pictures)
                 {
-                    pauseTest = new PauseLobbyTest(lobbyMenu, Logger, pictures);
+                    menuTest = roomTest == "pause" ? new PauseLobbyTest(lobbyMenu, Logger, pictures)
+                        : new LobbyTest(lobbyMenu, lobby, Logger, pictures);
                     roomTest = null;
                 }
                 return;
@@ -80,9 +102,9 @@ namespace RingoMP
 
         void StartTest()
         {
+            var port = int.TryParse(Environment.GetEnvironmentVariable(PortVariable), out var p) ? p : DefaultPort;
             if (Environment.GetEnvironmentVariable(RoleVariable) is { Length: > 0 } role)
             {
-                var port = int.TryParse(Environment.GetEnvironmentVariable(PortVariable), out var p) ? p : DefaultPort;
                 var isHost = role == "host";
                 var transport = CreateTransport(isHost, port);
                 if (startLate)
@@ -92,6 +114,10 @@ namespace RingoMP
                 else
                 {
                     net = new NetSession(session!, transport, isHost ? NetRole.Host : NetRole.Client, Logger, SeedFromTest());
+                }
+                if (ulong.TryParse(Environment.GetEnvironmentVariable("RINGO_TEST_PLAYER"), out var simulated))
+                {
+                    net.TestPlayerId = simulated;
                 }
             }
             if (Environment.GetEnvironmentVariable(ScenarioVariable) is { Length: > 0 } name)
@@ -109,17 +135,17 @@ namespace RingoMP
                     "rooms" => new RoomScenario(session!, net!, Logger, name),
                     "modes" => new ModesScenario(session!, net!, Logger, name),
                     "crowd" => new CrowdScenario(session!, net!, Logger, name),
+                    "handoff" => new HandoffScenario(session!, net!, Logger, name, host => CreateTransport(host, port + 1)),
                     _ => new M2Scenario(session!, Logger, name),
                 };
-                Hook__Save.save += (_, _, _) => { };
-                Logger.Information("RINGO scenario {name}: save writes disabled", name);
+                Logger.Information("RINGO scenario {name}", name);
             }
         }
 
         /// For tests: nobody can press a key in a game on a hidden desktop.
         void RunRoomTest()
         {
-            if (roomTest != null && Main.Class.ME?.curProcess is TitleScreen)
+            if (roomTest is { Length: > 0 } && Main.Class.ME?.curProcess is TitleScreen)
             {
                 if (roomTest == "languages")
                 {
@@ -158,18 +184,22 @@ namespace RingoMP
             {
                 StartTest();
             }
-            lobby?.Update();
+            lobby?.Update(dt);
             RunRoomTest();
             SnapRoomTest(dt);
-            pauseTest?.Update(dt);
+            menuTest?.Update(dt);
             lobbyMenu?.Update(dt);
             net?.Update(dt);
+            if (net != null)
+            {
+                hud.Update(net, dt);
+            }
             session!.Update();
-            if (scenario != null)
+            if (testing)
             {
                 // A test runs out of sight, and must stay out of hearing too.
                 Manager.Class.get().masterVolume = 0;
-                scenario.Update(dt);
+                scenario?.Update(dt);
             }
         }
     }

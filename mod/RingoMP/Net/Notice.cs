@@ -1,18 +1,34 @@
 using dc.pr;
-using ModCore.Utilities;
 
 namespace RingoMP.Net
 {
-    /// A line above this player's hero, in the game's language.
+    /// Short co-op events use the same HUD line as the longer actions. Retain
+    /// only the latest event so a stale reconnect or rescue prompt cannot queue up.
     public static class Notice
     {
-        public static void Say(Phrase phrase)
+        const double Seconds = 3;
+        static Level? level;
+        static Phrase phrase;
+        static double left;
+
+        public static void Say(Phrase message)
         {
-            // Between levels a hero has nowhere to show it, and the game would crash trying.
-            if (Game.Class.ME?.hero is { destroyed: false, _level: { destroyed: false } } hero)
+            if (Game.Class.ME?.hero is { destroyed: false, _level: { destroyed: false } here })
             {
-                hero.say(Translations.Get(phrase).AsHaxeString(), null, null, null);
+                level = here;
+                phrase = message;
+                left = Seconds;
             }
+        }
+
+        public static Phrase? Update(double dt)
+        {
+            if (level != null && (left -= dt) > 0 && ReferenceEquals(level, Game.Class.ME?.curLevel))
+            {
+                return phrase;
+            }
+            level = null;
+            return null;
         }
     }
 }

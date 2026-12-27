@@ -70,6 +70,7 @@ namespace RingoMP.Dev
             }
             yield return Expect("the player crashed", () => Net.LinkDown || Net.Joins > 1, JoinWaitSeconds);
             yield return Expect("the player came back", () => Net.Connected && Net.Joins > 1 && Session.Remote != null && Net.LevelsMatch, JoinWaitSeconds);
+            Check("a restart occupies just one slot", Net.Players == 2 && Session.Remotes.Count == 1 && !Net.LinkDown);
             yield return Seconds(SyncSeconds);
         }
 

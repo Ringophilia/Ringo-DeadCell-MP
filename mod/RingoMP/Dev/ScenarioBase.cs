@@ -25,6 +25,7 @@ namespace RingoMP.Dev
         bool finished;
 
         protected CoopSession Session => session;
+        protected string ScenarioName => name;
         protected ILogger Log => log;
         protected RemoteHero Remote => session.Remote!;
         protected static Game CurrentGame => Game.Class.ME;
@@ -140,7 +141,7 @@ namespace RingoMP.Dev
                     game?.curCine?.GetType().Name, Main.Class.ME?.curProcess?.GetType().Name);
                 if (Environment.GetEnvironmentVariable("RINGO_SNAPSHOT") is { Length: > 0 } pictures)
                 {
-                    Snapshot.Request(System.IO.Path.Combine(pictures, $"start-{name}-{(int)cineWait}.png"), log);
+                    Snapshot.Request(System.IO.Path.Combine(pictures, $"start-{name}-{Environment.ProcessId}-{(int)cineWait}.png"), log);
                 }
             }
             if (cineWait > CineTimeoutSeconds && CurrentGame?.curCine != null)

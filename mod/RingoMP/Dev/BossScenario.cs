@@ -37,7 +37,8 @@ namespace RingoMP.Dev
 
         readonly string level = Environment.GetEnvironmentVariable("RINGO_BOSS_LEVEL")!;
         readonly bool control = Environment.GetEnvironmentVariable("RINGO_BOSS_SUBJECT") == "main";
-        readonly bool walkIn = Environment.GetEnvironmentVariable("RINGO_BOSS_SUBJECT") == "walk";
+        readonly bool walkIn = Environment.GetEnvironmentVariable("RINGO_BOSS_SUBJECT") is "walk" or "retarget";
+        readonly bool retarget = Environment.GetEnvironmentVariable("RINGO_BOSS_SUBJECT") == "retarget";
         readonly HashSet<string> bossAnims = [];
         VirtualController? mainInput;
 
@@ -51,6 +52,8 @@ namespace RingoMP.Dev
         int downs;
         int lastRemoteLife;
         bool cinematicClosed;
+        bool targetChanged;
+        int remoteHitEvents;
         double nextReposition;
 
         protected override void OnReady()
@@ -67,6 +70,10 @@ namespace RingoMP.Dev
             }
             Hook_Hero.applyAttackResult += (orig, self, a) =>
             {
+                if (self is RemoteHero)
+                {
+                    remoteHitEvents++;
+                }
                 Log.Information("RINGO boss hit {hero} source={s} dmg={d} t={t:0.0}",
                     self.GetType().Name, a.source?.GetType().Name, a.finalDmg, elapsed);
                 orig(self, a);
@@ -215,7 +222,16 @@ namespace RingoMP.Dev
 
         void StartFight()
         {
-            if (!control && !walkIn)
+            if (retarget)
+            {
+                // Let the normal entrance release the game's AI lock before
+                // making the original target unavailable, as when downed.
+                mainInput!.ReleaseAll();
+                CurrentGame.hero.set_targetable(false);
+                CurrentGame.hero.setPosCase(boss!.cx - MainDistanceCells, boss.cy, null, null);
+                remoteHitEvents = 0;
+            }
+            if (!control && (!walkIn || retarget))
             {
                 Remote.setPosCase(boss!.cx - RemoteDistanceCells, boss.cy, null, null);
             }
@@ -283,13 +299,17 @@ namespace RingoMP.Dev
 
         void Fight()
         {
-            if (walkIn)
+            if (walkIn && !retarget)
             {
                 HoldTowardBoss(mainInput!, CurrentGame.hero);
             }
             CloseStuckCinematic();
             Press();
             TrackRemote();
+            if (retarget && ReferenceEquals(boss!.aTarget, Remote))
+            {
+                targetChanged = true;
+            }
             if (boss!.spr?.groupName?.ToString() is { } anim)
             {
                 bossAnims.Add(anim);
@@ -309,6 +329,12 @@ namespace RingoMP.Dev
             else if (elapsed > FightSeconds)
             {
                 Log.Information("RINGO boss anims ({who}): {a}", control ? "main" : "remote", string.Join(' ', bossAnims.OrderBy(a => a)));
+                if (retarget)
+                {
+                    Log.Information("RINGO boss CHECK {result}: standing partner targeted={target}, hit events={n}, health changes={h}",
+                        targetChanged && remoteHitEvents > 0 && hitsOnRemote > 0 ? "ok" : "FAILED",
+                        targetChanged, remoteHitEvents, hitsOnRemote);
+                }
                 if (control || walkIn)
                 {
                     Finish();

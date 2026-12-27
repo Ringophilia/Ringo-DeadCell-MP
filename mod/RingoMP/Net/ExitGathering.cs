@@ -29,12 +29,18 @@ namespace RingoMP.Net
         Entity? localExit;
         bool localFlag;
         readonly Dictionary<int, (int X, int Y)> peerDoors = [];
-        bool proposed;
+        readonly DoorVote vote = new();
+        uint? reserved;
+        double voteTime;
+        double retryAfter;
         bool leaving;
         double resendTimer;
         double transitSeconds;
 
         public bool LocalWaiting => localExit != null;
+        public int Total => 1 + coop.Remotes.Count;
+        public int ReadyAtDoor { get; private set; }
+        public bool DifferentDoors { get; private set; }
         /// Someone else waits at a door.
         public bool PeerWaiting => peerDoors.Count > 0;
 
@@ -107,26 +113,30 @@ namespace RingoMP.Net
                 orig();
                 return;
             }
+            if (reserved != null || InTransit)
+            {
+                return;
+            }
             if (ReferenceEquals(localExit, self))
             {
                 Cancel();
             }
             else
             {
+                AbortVote();
                 localExit = self;
                 localFlag = flag;
                 SendDoor();
-                Notice.Say(Phrase.DoorWaiting);
             }
         }
 
         void Cancel()
         {
-            // The client may be on its way out already, so an open proposal binds the host.
-            if (proposed)
+            if (reserved != null)
             {
                 return;
             }
+            AbortVote();
             localExit = null;
             SendDoor();
             Notice.Say(Phrase.DoorCancelled);
@@ -167,11 +177,38 @@ namespace RingoMP.Net
                     InTransit = false;
                 }
             }
+            retryAfter -= dt;
+            if (vote.Active || reserved != null)
+            {
+                voteTime += dt;
+                if (voteTime >= RefusedSeconds)
+                {
+                    AbortVote();
+                    reserved = null;
+                }
+            }
             // A player who is down cannot walk, so another player's door is theirs too.
             var down = life.Local != DownState.Standing;
-            if (down && localExit == null && peerDoors.Count > 0)
+            if (down && !vote.Active && reserved == null)
             {
-                localExit = FindExit(peerDoors.Values.First());
+                // In particular, a downed host follows a standing teammate who
+                // cancels and picks a different door. Do not follow another
+                // downed player's automatically mirrored choice in a loop.
+                (int X, int Y)? destination = null;
+                foreach (var (slot, door) in peerDoors)
+                {
+                    if (life.PeerState(slot) == DownState.Standing)
+                    {
+                        destination = door;
+                        break;
+                    }
+                }
+                if (LocalDoor != destination)
+                {
+                    localExit = destination is { } next ? FindExit(next) : null;
+                    localFlag = false;
+                    SendDoor();
+                }
             }
             if (localExit != null)
             {
@@ -188,15 +225,48 @@ namespace RingoMP.Net
                     SendDoor();
                 }
             }
-            var othersReady = coop.Remotes.Keys.All(slot =>
-                (peerDoors.TryGetValue(slot, out var door) && LocalDoor == door) || life.PeerState(slot) != DownState.Standing);
-            if (role() == NetRole.Host && !proposed && localExit != null && othersReady)
+            ReadyAtDoor = 0;
+            DifferentDoors = false;
+            if (LocalDoor is not { } here)
             {
-                proposed = true;
+                return;
+            }
+            ReadyAtDoor = 1;
+            foreach (var slot in coop.Remotes.Keys)
+            {
+                if (life.PeerState(slot) != DownState.Standing)
+                {
+                    ReadyAtDoor++;
+                }
+                else if (peerDoors.TryGetValue(slot, out var other))
+                {
+                    if (other == here)
+                    {
+                        ReadyAtDoor++;
+                    }
+                    else
+                    {
+                        DifferentDoors = true;
+                    }
+                }
+            }
+            if (role() != NetRole.Host)
+            {
+                return;
+            }
+            if (ReadyAtDoor != Total || Total < 2)
+            {
+                AbortVote();
+            }
+            else if (!vote.Active && retryAfter <= 0)
+            {
+                voteTime = 0;
+                var id = vote.Begin(coop.Remotes.Keys);
                 send(PacketType.ExitGo, w =>
                 {
-                    w.Write(localExit.cx);
-                    w.Write(localExit.cy);
+                    w.Write(here.X);
+                    w.Write(here.Y);
+                    w.Write(id);
                 });
             }
         }
@@ -213,7 +283,7 @@ namespace RingoMP.Net
             if (!waiting)
             {
                 peerDoors.Remove(slot);
-                proposed = false;
+                AbortVote();
                 return;
             }
             peerDoors[slot] = door;
@@ -228,32 +298,86 @@ namespace RingoMP.Net
             }
         }
 
-        /// A proposal for a door this player no longer waits at is ignored: its
-        /// cancel is already on the way and clears the proposal on the host.
+        /// A client reserves its choice for one round trip. Nobody activates a
+        /// door until the host has heard back from every participant.
         public void OnProposal(BinaryReader reader)
         {
             var door = (reader.ReadInt32(), reader.ReadInt32());
+            var id = reader.ReadUInt32();
             if (life.Local != DownState.Standing)
             {
                 localExit = FindExit(door);
             }
-            if (localExit != null && LocalDoor == door)
+            var accept = !InTransit && localExit != null && LocalDoor == door;
+            if (accept)
             {
-                send(PacketType.ExitAccept, _ => { });
-                Leave();
+                reserved = id;
+                voteTime = 0;
             }
+            send(PacketType.ExitAccept, w =>
+            {
+                w.Write(id);
+                w.Write(accept);
+            });
         }
 
-        /// The first answer is enough: the others heard the same proposal.
-        public void OnAccepted()
+        public void OnAccepted(int slot, BinaryReader reader)
         {
-            if (localExit != null)
+            var decision = vote.Reply(slot, reader.ReadUInt32(), reader.ReadBoolean());
+            if (decision == DoorDecision.Waiting)
+            {
+                return;
+            }
+            var commit = decision == DoorDecision.Commit && localExit != null;
+            FinishVote(commit);
+            if (commit)
             {
                 Leave();
             }
         }
 
-        public void ForgetPeer(int slot) => peerDoors.Remove(slot);
+        void FinishVote(bool commit)
+        {
+            send(PacketType.ExitFinish, w =>
+            {
+                w.Write(vote.Id);
+                w.Write(commit);
+            });
+            if (!commit)
+            {
+                retryAfter = ResendSeconds;
+            }
+        }
+
+        public void OnFinished(BinaryReader reader)
+        {
+            var id = reader.ReadUInt32();
+            var commit = reader.ReadBoolean();
+            if (reserved != id)
+            {
+                return;
+            }
+            reserved = null;
+            if (commit && localExit != null)
+            {
+                Leave();
+            }
+        }
+
+        void AbortVote()
+        {
+            if (vote.Active)
+            {
+                vote.Reset();
+                FinishVote(false);
+            }
+        }
+
+        public void ForgetPeer(int slot)
+        {
+            peerDoors.Remove(slot);
+            AbortVote();
+        }
 
         void Leave()
         {
@@ -261,8 +385,14 @@ namespace RingoMP.Net
             log.Information("RINGO leaving through the {t} at {x},{y}{d}", exit.GetType().Name, exit.cx, exit.cy,
                 exit is Exit { destLevel: { } dest } ? $" to {dest}" : "");
             leaving = true;
-            Activate(exit, Game.Class.ME.hero, localFlag);
-            leaving = false;
+            try
+            {
+                Activate(exit, Game.Class.ME.hero, localFlag);
+            }
+            finally
+            {
+                leaving = false;
+            }
             Reset();
             InTransit = true;
             transitSeconds = 0;
@@ -272,7 +402,12 @@ namespace RingoMP.Net
         {
             localExit = null;
             peerDoors.Clear();
-            proposed = false;
+            vote.Reset();
+            reserved = null;
+            ReadyAtDoor = 0;
+            DifferentDoors = false;
+            localFlag = false;
+            retryAfter = resendTimer = transitSeconds = 0;
             InTransit = false;
         }
     }

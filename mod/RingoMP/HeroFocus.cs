@@ -63,7 +63,8 @@ namespace RingoMP
             {
                 if (self.owner is Mob mob)
                 {
-                    Run(mob, () => orig(self));
+                    using var focus = FocusOn(mob);
+                    orig(self);
                 }
                 else
                 {
@@ -80,26 +81,46 @@ namespace RingoMP
         static bool Declares(Type type, string method) =>
             type.GetMethod(method, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, Type.EmptyTypes) != null;
 
-        void Around(MobOrig orig, Mob self) => Run(self, () => orig(self));
-
-        void Run(Mob mob, Action body)
+        void Around(MobOrig orig, Mob self)
         {
-            var game = dc.pr.Game.Class.ME;
-            if (Disabled || game == null || !session.Remotes.Values.Any(r => ReferenceEquals(r._level, mob._level)))
+            using var focus = FocusOn(self);
+            orig(self);
+        }
+
+        readonly ref struct Focus(dc.pr.Game game, Hero main)
+        {
+            public void Dispose()
             {
-                body();
-                return;
+                if (game != null)
+                {
+                    game.hero = main;
+                }
             }
-            var saved = game.hero;
-            game.hero = Choose(mob, saved);
-            try
+        }
+
+        Focus FocusOn(Mob mob)
+        {
+            if (Disabled || session.Remotes.Count == 0 || dc.pr.Game.Class.ME is not { hero: { } main } game)
             {
-                body();
+                return default;
             }
-            finally
+            var target = Choose(mob, main);
+            // Some bosses keep an explicit target even when game.hero has
+            // changed. Only replace a hero who cannot be targeted, and let
+            // ongoing attacks and entrance cinematics finish first.
+            if (mob is Boss { destroyed: false, life: > 0 } && mob.aTarget is Hero previous && !previous._targetable &&
+                !ReferenceEquals(previous, target) && target._targetable &&
+                target._level != null && ReferenceEquals(mob._level, target._level) && !mob.aiLocked() && !game.hasCinematic())
             {
-                game.hero = saved;
+                mob.removeAllThreatFor(previous);
+                mob.setAttackTarget(target);
             }
+            if (ReferenceEquals(target, main))
+            {
+                return default;
+            }
+            game.hero = target;
+            return new Focus(game, main);
         }
 
         /// The nearest standing hero, held for a moment so a mob does not flicker
@@ -108,14 +129,24 @@ namespace RingoMP
         {
             var choice = choices.GetOrCreateValue(mob);
             var now = Environment.TickCount64;
-            if (choice.Hero == null || now >= choice.Until || choice.Hero.destroyed)
+            if (choice.Hero == null || now >= choice.Until || choice.Hero.destroyed ||
+                !choice.Hero._targetable || !ReferenceEquals(choice.Hero._level, mob._level) ||
+                choice.Hero is RemoteHero { Away: true } or RemoteHero { Downed: true })
             {
                 Hero best = main;
-                foreach (var remote in session.Remotes.Values)
+                var distance = main._targetable ? Distance(mob, main) : int.MaxValue;
+                for (var i = 0; i < session.Remotes.Count; i++)
                 {
-                    if (!remote.Downed && !remote.Away && ReferenceEquals(remote._level, mob._level) && Distance(mob, remote) < Distance(mob, best))
+                    var remote = session.RemoteAt(i);
+                    if (remote.Downed || remote.Away || !remote._targetable || !ReferenceEquals(remote._level, mob._level))
+                    {
+                        continue;
+                    }
+                    var candidate = Distance(mob, remote);
+                    if (candidate < distance)
                     {
                         best = remote;
+                        distance = candidate;
                     }
                 }
                 choice.Hero = best;

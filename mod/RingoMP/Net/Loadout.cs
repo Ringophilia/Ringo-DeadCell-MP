@@ -21,59 +21,47 @@ namespace RingoMP.Net
             w.Write(items.length);
             for (var i = 0; i < items.length; i++)
             {
-                var item = (InventItem)items.getDyn(i);
-                w.Write(Id(item));
-                w.Write(item.getRawItemLevel());
-                WriteNames(w, item.affixes);
-                WriteNames(w, item.inactiveAffixes);
+                Capture((InventItem)items.getDyn(i)).Write(w);
             }
         }
 
-        static void WriteNames(BinaryWriter w, ArrayObj? names)
-        {
-            var count = names?.length ?? 0;
-            w.Write(count);
-            for (var i = 0; i < count; i++)
-            {
-                w.Write(names!.getDyn(i)?.ToString() ?? "");
-            }
-        }
+        internal static LoadoutData.Item Capture(InventItem item) =>
+            new(Id(item), item.getRawItemLevel(), Names(item.affixes), Names(item.inactiveAffixes));
 
-        static List<string> ReadNames(BinaryReader r)
+        static string[] Names(ArrayObj? source)
         {
-            var count = r.ReadInt32();
-            var names = new List<string>(count);
-            for (var i = 0; i < count; i++)
+            var names = new string[source?.length ?? 0];
+            for (var i = 0; i < names.Length; i++)
             {
-                names.Add(r.ReadString());
+                names[i] = source!.getDyn(i)?.ToString() ?? "";
             }
             return names;
         }
 
-        public static void Apply(BinaryReader r, Hero hero)
+        internal static InventItem Restore(LoadoutData.Item data)
         {
-            hero.cells = r.ReadInt32();
-            Game.Class.ME.data.money = r.ReadInt32();
-            hero.inventory.removeAllEquipments();
-            var count = r.ReadInt32();
-            for (var i = 0; i < count; i++)
+            var item = InventItem.Class.fromItem.Invoke(data.Id.AsHaxeString(), data.Level);
+            item.clearAffixes();
+            foreach (var affix in data.Active)
             {
-                var id = r.ReadString();
-                var level = r.ReadInt32();
-                var affixes = ReadNames(r);
-                var waiting = ReadNames(r);
-                var item = InventItem.Class.fromItem.Invoke(id.AsHaxeString(), level);
-                // The item comes back as it was, not with whatever it was given just now.
-                item.clearAffixes();
-                foreach (var affix in affixes)
-                {
-                    var force = true;
-                    item.addAffix(affix.AsHaxeString(), ref force);
-                }
-                foreach (var affix in waiting)
-                {
-                    item.addInactiveAffix(affix.AsHaxeString());
-                }
+                var force = true;
+                item.addAffix(affix.AsHaxeString(), ref force);
+            }
+            foreach (var affix in data.Inactive)
+            {
+                item.addInactiveAffix(affix.AsHaxeString());
+            }
+            return item;
+        }
+
+        internal static void Apply(LoadoutData loadout, Hero hero)
+        {
+            var restored = loadout.Items.Select(Restore).ToArray();
+            hero.cells = loadout.Cells;
+            Game.Class.ME.data.money = loadout.Money;
+            hero.inventory.removeAllEquipments();
+            foreach (var item in restored)
+            {
                 hero.inventory.add(item);
                 if (SharedItems.SharedId(item) != null)
                 {

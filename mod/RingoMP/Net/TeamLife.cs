@@ -1,25 +1,18 @@
 using dc;
 using dc.en;
+using dc.en.inter;
 using dc.pr;
 using dc.tool.atk;
 using Serilog;
 
 namespace RingoMP.Net
 {
-    public enum DownState : byte
-    {
-        Standing,
-        Rescuable,
-        WaitingForNextLevel,
-    }
-
     /// A player out of life goes down instead of dying. Another player can stand them
     /// up for a while; after that they are back in the next level. Only a team with
     /// nobody left standing dies, and then everyone dies together.
     public sealed class TeamLife
     {
         const double RescueWindowSeconds = 30;
-        const double RescueHoldSeconds = 1.5;
         const int RescueRangeCells = 3;
         const double StandUpLifeRatio = 0.5;
         const double LockSeconds = 100000;
@@ -34,10 +27,21 @@ namespace RingoMP.Net
         readonly Func<int> ownSlot;
         readonly Dictionary<int, DownState> peers = [];
         double downTimer;
-        double holdTimer;
+        readonly RescueHold rescue = new();
+        bool waitForRelease;
         bool wiped;
 
         public DownState Local { get; private set; }
+        public int? RescueTarget => rescue.Target;
+        public double RescueProgress => rescue.Fraction;
+        bool OwnsInteraction => Local != DownState.Standing || rescue.Target != null || waitForRelease;
+        internal void CancelRescue()
+        {
+            rescue.Reset();
+            waitForRelease = false;
+        }
+        public double RescueRemaining => System.Math.Clamp(1 - downTimer / RescueWindowSeconds, 0, 1);
+        public int SecondsLeft => (int)System.Math.Ceiling(System.Math.Max(0, RescueWindowSeconds - downTimer));
 
         /// The first other player's state, for what only ever has one partner.
         public DownState Peer => coop.Remotes.Keys.Select(PeerState).FirstOrDefault();
@@ -58,13 +62,48 @@ namespace RingoMP.Net
             this.localInput = localInput;
             Hook_Hero.tryToPreventDeath += OnTryToPreventDeath;
             Hook_Hero.canBeHitBy += OnCanBeHitBy;
+            Hook_Hero.updateInteraction += OnInteraction;
+            Hook_ItemDrop.onFocus += (orig, self) =>
+            {
+                if (!OwnsInteraction)
+                {
+                    orig(self);
+                }
+            };
+        }
+
+        void OnInteraction(Hook_Hero.orig_updateInteraction orig, Hero self)
+        {
+            // A long interact must not also recycle a weapon or enter a door
+            // underneath the teammate. Keep ownership until the button is up,
+            // even if the rescue completed while it was held.
+            // Replayed heroes must never open a local tooltip.
+            if (self is RemoteHero)
+            {
+                return;
+            }
+            if (!OwnsInteraction)
+            {
+                orig(self);
+                return;
+            }
+            if (self.focused is { } focused)
+            {
+                self.clearFocus();
+                if (focused is ItemDrop drop && drop.largeTip != null)
+                {
+                    var instant = true;
+                    drop.removeLargeTip(ref instant);
+                }
+            }
+            self.needReleaseActivate = true;
         }
 
         bool OnTryToPreventDeath(Hook_Hero.orig_tryToPreventDeath orig, Hero self, AttackData a, double previous)
         {
             var saved = orig(self, a, previous);
             // Items that cheat death have had their say, and left the life above this line.
-            if (self.life < 1 && coop.Remotes.Count > 0 && !wiped)
+            if (self is not RemoteHero && self.life < 1 && coop.Remotes.Count > 0 && !wiped)
             {
                 GoDown();
                 return true;
@@ -78,7 +117,7 @@ namespace RingoMP.Net
         /// The host landed a hit that belongs to this player's hero.
         public void TakeHit(Hero hero, int damage)
         {
-            if (Local != DownState.Standing)
+            if (Local != DownState.Standing || wiped || damage <= 0)
             {
                 return;
             }
@@ -101,11 +140,12 @@ namespace RingoMP.Net
             log.Information("RINGO this player went down");
             Local = DownState.Rescuable;
             downTimer = 0;
+            CancelRescue();
             hero.cancelVelocities();
             hero.lockControlsS(LockSeconds);
             hero.set_targetable(false);
             hero.spr.alpha = DownedAlpha;
-            Notice.Say(Phrase.YouAreDown);
+            hero.updateLifeBar();
             if (!AnyPeerStanding)
             {
                 Wipe();
@@ -126,7 +166,9 @@ namespace RingoMP.Net
 
         void Wipe()
         {
-            if (wiped)
+            // The host sees everyone's state. Clients remain down until it
+            // confirms the wipe, even if one of their reports arrived late.
+            if (wiped || ownSlot() != SteamTransport.HostLink)
             {
                 return;
             }
@@ -148,20 +190,35 @@ namespace RingoMP.Net
             hero.kill();
         }
 
-        public void OnWipe() => Die();
+        public void OnWipe()
+        {
+            if (!wiped && Game.Class.ME?.hero is { destroyed: false })
+            {
+                Die();
+            }
+        }
 
         public void OnPeerState(int slot, DownState state)
         {
             var was = PeerState(slot);
             peers[slot] = state;
+            var remote = coop.Remotes.GetValueOrDefault(slot);
             if (state == was)
             {
+                // State can arrive a frame before the hero spawns.
+                if (state != DownState.Standing && remote is { Downed: false })
+                {
+                    remote.GoDown();
+                }
                 return;
             }
-            var remote = coop.Remotes.GetValueOrDefault(slot);
+            if (rescue.Target == slot)
+            {
+                rescue.Reset();
+            }
             if (state == DownState.Standing)
             {
-                remote?.Revive(remote.maxLife);
+                remote?.Revive(remote.life);
             }
             else if (was == DownState.Standing)
             {
@@ -178,6 +235,10 @@ namespace RingoMP.Net
         public void ForgetPeer(int slot)
         {
             peers.Remove(slot);
+            if (rescue.Target == slot)
+            {
+                rescue.Reset();
+            }
             if (Local != DownState.Standing && coop.Remotes.Count > 0 && !AnyPeerStanding)
             {
                 Wipe();
@@ -197,7 +258,7 @@ namespace RingoMP.Net
         /// A new level brings a player who was not rescued back.
         public void OnNewLevel()
         {
-            holdTimer = 0;
+            CancelRescue();
             if (Local != DownState.Standing)
             {
                 StandUp();
@@ -212,7 +273,6 @@ namespace RingoMP.Net
                 if (downTimer >= RescueWindowSeconds)
                 {
                     Local = DownState.WaitingForNextLevel;
-                    Notice.Say(Phrase.RescueTooLate);
                 }
             }
             UpdateRescue(dt);
@@ -220,30 +280,59 @@ namespace RingoMP.Net
 
         void UpdateRescue(double dt)
         {
-            var hero = Game.Class.ME.hero;
-            var holding = (localInput() >> HeroAction.Interact & 1) != 0;
-            var target = coop.Remotes.Values.FirstOrDefault(remote => PeerState(remote.Slot) == DownState.Rescuable && !remote.Away
-                && System.Math.Abs(hero.cx - remote.cx) <= RescueRangeCells && System.Math.Abs(hero.cy - remote.cy) <= RescueRangeCells);
-            if (target == null || Local != DownState.Standing || !holding)
+            if (Local != DownState.Standing || wiped)
             {
-                holdTimer = 0;
+                rescue.Reset();
                 return;
             }
-            holdTimer += dt;
-            if (holdTimer >= RescueHoldSeconds)
+            var hero = Game.Class.ME.hero;
+            int? target = null;
+            var nearest = int.MaxValue;
+            foreach (var remote in coop.Remotes.Values)
             {
-                holdTimer = 0;
-                log.Information("RINGO rescued player {s}", target.Slot);
-                send(PacketType.Rescue, w => w.Write((byte)target.Slot));
+                if (remote.Away || remote._level == null || PeerState(remote.Slot) != DownState.Rescuable)
+                {
+                    continue;
+                }
+                var dx = System.Math.Abs(hero.cx - remote.cx);
+                var dy = System.Math.Abs(hero.cy - remote.cy);
+                if (dx > RescueRangeCells || dy > RescueRangeCells)
+                {
+                    continue;
+                }
+                if (rescue.Fraction > 0 && rescue.Target == remote.Slot)
+                {
+                    target = remote.Slot;
+                    break;
+                }
+                if (dx + dy < nearest)
+                {
+                    nearest = dx + dy;
+                    target = remote.Slot;
+                }
+            }
+            // Avoid scanning every binding every frame when nobody needs help.
+            var holding = (target != null || waitForRelease) && (localInput() >> HeroAction.Interact & 1) != 0;
+            waitForRelease = holding;
+            if (rescue.Advance(target, holding, dt) && target is { } slot)
+            {
+                log.Information("RINGO rescued player {s}", slot);
+                send(PacketType.Rescue, w => w.Write((byte)slot));
             }
         }
 
-        public void Reset()
+        /// If the last partner leaves, the sole survivor must get control back.
+        public void Reset(bool continuing = false)
         {
+            if (continuing && Local != DownState.Standing && !wiped && Game.Class.ME?.hero is { destroyed: false })
+            {
+                StandUp();
+            }
             Local = DownState.Standing;
             peers.Clear();
             wiped = false;
-            holdTimer = 0;
+            downTimer = 0;
+            CancelRescue();
         }
     }
 }

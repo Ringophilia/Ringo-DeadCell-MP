@@ -19,13 +19,15 @@ namespace RingoMP
         bool insideHook;
         int frame;
 
-        readonly SortedDictionary<int, RemoteHero> remotes = [];
+        // Tiny, stable, ordered roster. Indexed reads avoid allocating an iterator for every mob.
+        readonly SortedList<int, RemoteHero> remotes = [];
+        internal RemoteHero RemoteAt(int i) => remotes.Values[i];
 
         /// The other players' heroes, by player.
         public IReadOnlyDictionary<int, RemoteHero> Remotes => remotes;
 
         /// The first other player's hero, for what only ever has one partner.
-        public RemoteHero? Remote => remotes.Values.FirstOrDefault();
+        public RemoteHero? Remote => remotes.Count == 0 ? null : RemoteAt(0);
 
         /// Set by a networked game before a remote hero spawns: which player was hit, and how hard.
         public Action<int, int>? RemoteHit { get; set; }
@@ -50,7 +52,12 @@ namespace RingoMP
             remote.wakeup(game.curLevel, main.cx, main.cy);
             remote.controller = remote.Input.Access;
             remote.isAlwaysUpdated = true;
-            remote.ReportHit = damage => RemoteHit?.Invoke(slot, damage);
+            // In a standalone scenario there is no peer to receive the hit.
+            // A non-null no-op here would make the simulated hero invulnerable.
+            if (RemoteHit is { } report)
+            {
+                remote.ReportHit = damage => report(slot, damage);
+            }
             remotes[slot] = remote;
             log.Information("RINGO remote hero {s} spawned at {x},{y}", slot, remote.cx, remote.cy);
             return remote;
@@ -79,31 +86,39 @@ namespace RingoMP
 
         public void Update()
         {
-            if (++frame % KeepAliveEveryFrames != 0)
+            if (remotes.Count == 0 || ++frame % KeepAliveEveryFrames != 0 || Game.Class.ME?.curLevel is not { } level)
             {
                 return;
             }
-            foreach (var remote in remotes.Values)
+            // All players in this level share the entity list. Read each entity
+            // once across the managed/game boundary, even with three partners.
+            Span<(int X, int Y)> positions = stackalloc (int, int)[remotes.Count];
+            var count = 0;
+            for (var i = 0; i < remotes.Count; i++)
             {
-                if (remote._level != null)
+                var remote = RemoteAt(i);
+                if (!remote.Away && ReferenceEquals(remote._level, level))
                 {
-                    KeepNearbyAlive(remote);
+                    positions[count++] = (remote.cx, remote.cy);
                 }
             }
-        }
-
-        /// The game freezes whatever is off the local screen, but the remote hero
-        /// may be fighting there. A recent on-screen time keeps those entities running.
-        static void KeepNearbyAlive(RemoteHero remote)
-        {
-            var entities = remote._level.entities;
-            for (var i = entities.length - 1; i >= 0; i--)
+            var entities = level.entities;
+            for (var i = entities.length - 1; count > 0 && i >= 0; i--)
             {
-                if (entities.getDyn(i) is Entity e
-                    && System.Math.Abs(e.cx - remote.cx) < KeepAliveRangeCells
-                    && System.Math.Abs(e.cy - remote.cy) < KeepAliveRangeCells)
+                if (entities.getDyn(i) is not Entity e)
                 {
-                    e.onScreenRecent = KeepAliveFrames;
+                    continue;
+                }
+                var x = e.cx;
+                var y = e.cy;
+                for (var p = 0; p < count; p++)
+                {
+                    if (System.Math.Abs(x - positions[p].X) < KeepAliveRangeCells &&
+                        System.Math.Abs(y - positions[p].Y) < KeepAliveRangeCells)
+                    {
+                        e.onScreenRecent = KeepAliveFrames;
+                        break;
+                    }
                 }
             }
         }
@@ -118,8 +133,14 @@ namespace RingoMP
             foreach (var remote in remotes.Values.Where(r => r._level != null).ToList())
             {
                 insideHook = true;
-                remote.clean();
-                insideHook = false;
+                try
+                {
+                    remote.clean();
+                }
+                finally
+                {
+                    insideHook = false;
+                }
                 log.Information("RINGO remote hero {s} left its level", remote.Slot);
             }
         }
@@ -136,10 +157,16 @@ namespace RingoMP
             {
                 insideHook = true;
                 var main = self.hero;
-                self.hero = remote;
-                orig(self, lvl, cx, cy, null, true, oldLevel);
-                self.hero = main;
-                insideHook = false;
+                try
+                {
+                    self.hero = remote;
+                    orig(self, lvl, cx, cy, null, true, oldLevel);
+                }
+                finally
+                {
+                    self.hero = main;
+                    insideHook = false;
+                }
                 log.Information("RINGO remote hero {s} entered level at {x},{y}", remote.Slot, remote.cx, remote.cy);
             }
             return result;

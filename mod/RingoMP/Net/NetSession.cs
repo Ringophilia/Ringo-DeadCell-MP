@@ -19,7 +19,7 @@ namespace RingoMP.Net
     /// can join at any moment: same seed, same levels, straight to where the host is.
     public sealed class NetSession
     {
-        public const int MaxPlayers = 4;
+        public const int MaxPlayers = PacketRules.MaxPlayers;
         const double HeroSendSeconds = 1.0 / 30;
         const double MobSendSeconds = 1.0 / 15;
         const double PuppetAiLockSeconds = 100000;
@@ -43,13 +43,6 @@ namespace RingoMP.Net
             public bool ContentsSent;
         }
 
-        // What a player says about themselves, which the host passes on to the others.
-        static readonly HashSet<PacketType> Relayed =
-        [
-            PacketType.HeroState, PacketType.LevelReady, PacketType.ExitWait, PacketType.Rescue, PacketType.TeamWipe,
-            PacketType.ItemTaken, PacketType.ItemPlaced, PacketType.Look, PacketType.Progress, PacketType.LoadoutSaved,
-        ];
-
         // Said once and true until said again, so a player who joins later hears it from the host.
         static readonly HashSet<PacketType> Remembered =
         [
@@ -61,7 +54,10 @@ namespace RingoMP.Net
         readonly Dictionary<Mob, bool> dead = new(ReferenceEqualityComparer.Instance);
         readonly Dictionary<ushort, string> lastAnims = [];
         readonly Dictionary<byte, string> runLevels = [];
-        readonly SortedDictionary<int, Peer> peers = [];
+        readonly SortedList<int, Peer> peers = [];
+        readonly List<(ushort Index, Mob Mob)> nearbyMobs = [];
+        MobRegistry? scaledRegistry;
+        int scaledPeers = -1;
         readonly Dictionary<(int Slot, PacketType Type), byte[]> remembered = [];
         // Links of players who left or were sent away, ignored until they close.
         readonly HashSet<int> dropped = [];
@@ -91,6 +87,7 @@ namespace RingoMP.Net
         bool allowDeath;
         bool itemsTracked;
         bool everLinked;
+        bool playedTogether;
         bool launching;
         bool hostInRun;
         bool saidWaiting;
@@ -100,9 +97,9 @@ namespace RingoMP.Net
         int? startedSeed;
         RunMode hostMode;
         bool savingScore;
-        int ownSlot;
+        int ownSlot = -1;
         double joinWait;
-        byte[]? loadoutToRestore;
+        LoadoutData? loadoutToRestore;
 
         public NetRole Role { get; private set; }
 
@@ -110,7 +107,24 @@ namespace RingoMP.Net
         public double GiveUpSeconds { get; set; } = 60;
 
         /// A link went down and may yet come back.
-        public bool LinkDown => everLinked && !PeerLeft && peers.Values.Any(p => Direct(p) && !p.Up);
+        public bool LinkDown
+        {
+            get
+            {
+                if (everLinked && !PeerLeft)
+                {
+                    for (var i = 0; i < peers.Count; i++)
+                    {
+                        var peer = peers.Values[i];
+                        if (Direct(peer) && !peer.Up)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+        }
 
         /// Everyone else is gone for good and this player goes on alone.
         public bool PeerLeft { get; private set; }
@@ -131,10 +145,14 @@ namespace RingoMP.Net
 
         /// A player who joined matches the host; the host matches everyone.
         public bool LevelsMatch => Role == NetRole.Client
-            ? peers.TryGetValue(SteamTransport.HostLink, out var host) && Matches(host)
+            ? HasSlot && peers.TryGetValue(SteamTransport.HostLink, out var host) && Matches(host)
             : peers.Count > 0 && peers.Values.All(Matches);
 
-        /// Which player this is: the host is 0, the others are numbered as they joined.
+        // LevelReady can arrive before Welcome, especially when changing hosts.
+        // Slot zero always belongs to the host, never to an unassigned client.
+        bool HasSlot => Role == NetRole.Host || PacketRules.IsClientSlot(ownSlot);
+
+        /// The host is 0. A client has -1 until the host assigns a slot.
         public int Slot => Role == NetRole.Host ? SteamTransport.HostLink : ownSlot;
 
         /// Everyone in the session, this player included.
@@ -143,6 +161,21 @@ namespace RingoMP.Net
         /// In a side room rather than the level itself, for tests to follow along.
         public bool InSideRoom => room != 0;
         public bool Connected => transport.Connected;
+
+        public int? PingMs(ulong id, bool owner)
+        {
+            if (transport is SteamTransport steam)
+            {
+                foreach (var link in steam.Links)
+                {
+                    if (owner ? link == SteamTransport.HostLink : steam.Identity(link) == id)
+                    {
+                        return steam.PingMs(link);
+                    }
+                }
+            }
+            return null;
+        }
         public bool InRun => Game.Class.ME?.hero != null;
         public string? LevelId => Game.Class.ME is { curLevel: not null } game ? CurrentLevelId(game) : null;
         public ExitGathering Gathering { get; }
@@ -155,10 +188,10 @@ namespace RingoMP.Net
         public RunMode Mode => hostMode;
 
         /// Someone else has been part of this session since the last run began alone.
-        public bool PlayedTogether => everLinked;
+        public bool PlayedTogether => playedTogether;
 
         /// A run can start: the seed and everyone's progress are known.
-        public bool ReadyToStart => Seed != null && Progress.Ready;
+        public bool ReadyToStart => HasSlot && Seed != null && !LinkDown && Progress.Ready;
 
         /// For tests: games sharing one install must not load their saves at the same
         /// moment, as the mod framework writes one config file then.
@@ -195,8 +228,14 @@ namespace RingoMP.Net
             dc.ui.Hook_EndScoreMode.saveScore += (orig, self) =>
             {
                 savingScore = true;
-                orig(self);
-                savingScore = false;
+                try
+                {
+                    orig(self);
+                }
+                finally
+                {
+                    savingScore = false;
+                }
             };
             dc.tool.Hook__ServerApi.canSaveScore += orig => !(savingScore && PlayedTogether) && orig();
             Hook_Mob.tryToPreventDeath += OnMobTryToPreventDeath;
@@ -228,7 +267,15 @@ namespace RingoMP.Net
         /// weaker again when one is gone for good.
         void ScaleMobs()
         {
-            foreach (var mob in Registry?.Mobs ?? [])
+            // initLife scales newly created mobs. Revisit existing ones only
+            // when the roster or the level actually changed.
+            if (Registry == null || ReferenceEquals(scaledRegistry, Registry) && scaledPeers == peers.Count)
+            {
+                return;
+            }
+            scaledRegistry = Registry;
+            scaledPeers = peers.Count;
+            foreach (var mob in Registry.Mobs)
             {
                 if (mob.destroyed || mob.life <= 0)
                 {
@@ -249,7 +296,10 @@ namespace RingoMP.Net
 
         double TeamFactor(Mob mob) => 1 + (LifeScale(mob) - 1) * peers.Count;
 
-        static ulong OwnId => Steamworks.SteamAPI.IsSteamRunning() ? Steamworks.SteamUser.GetSteamID().m_SteamID : 0;
+        // Simulated players share one Steam login. A restarted test client
+        // needs the same id while other local clients must remain distinct.
+        internal ulong? TestPlayerId { get; set; }
+        ulong OwnId => TestPlayerId ?? (Steamworks.SteamAPI.IsSteamRunning() ? Steamworks.SteamUser.GetSteamID().m_SteamID : 0);
 
         /// Each run needs its own levels. The host picks them; the others take what they were told.
         int? NextRunSeed() => Role == NetRole.Host ? Seed + runsStarted++ : Seed;
@@ -275,10 +325,15 @@ namespace RingoMP.Net
         {
             transport.Dispose();
             transport = link;
+            var takingClientRole = Role != role && role == NetRole.Client;
             Role = role;
             if (role == NetRole.Client)
             {
                 Seed = null;
+                if (takingClientRole)
+                {
+                    SetMobAuthority(client: true);
+                }
             }
             ForgetLink();
         }
@@ -288,7 +343,11 @@ namespace RingoMP.Net
         {
             transport.SendReliable(Packet.Build(PacketType.Bye, _ => { }));
             GoOnAlone();
-            Detach();
+            // A former client already detached from the host in GoOnAlone.
+            if (transport is not IdleTransport)
+            {
+                Detach();
+            }
         }
 
         /// The host's decision; the room's owner sends this player away.
@@ -314,11 +373,18 @@ namespace RingoMP.Net
 
         void Detach()
         {
-            retiring?.Dispose();
+            FinishRetiring();
             retiring = transport;
             retiringFor = 0;
             transport = new IdleTransport();
             ForgetLink();
+        }
+
+        // Reopening a room immediately needs the previous P2P listen port.
+        internal void FinishRetiring()
+        {
+            retiring?.Dispose();
+            retiring = null;
         }
 
         void UpdateRetiring(double dt)
@@ -334,8 +400,7 @@ namespace RingoMP.Net
             retiringFor += dt;
             if (retiringFor >= RetireSeconds)
             {
-                retiring.Dispose();
-                retiring = null;
+                FinishRetiring();
             }
         }
 
@@ -346,18 +411,21 @@ namespace RingoMP.Net
             peers.Clear();
             remembered.Clear();
             dropped.Clear();
-            ownSlot = 0;
+            ownSlot = -1;
             seedTold = null;
             runTold = null;
             modeTold = null;
             hostInRun = false;
-            Progress.NewLink();
-            Look.NewLink();
+            startedSeed = null;
+            joinWait = 0;
+            loadoutToRestore = null;
+            Progress.Reset();
+            Look.Reset();
         }
 
         void OnLaunch(Hook_Main.orig_launchGame orig, Main self, LaunchMode mode, bool? a, double? b)
         {
-            if (HostLeadsStart && !launching && transport.Connected)
+            if (HostLeadsStart && !launching && (Role == NetRole.Client || transport.Connected || LinkDown))
             {
                 if (Role == NetRole.Client)
                 {
@@ -374,9 +442,14 @@ namespace RingoMP.Net
             }
             if (Role == NetRole.Host)
             {
+                if (!transport.Connected && !LinkDown)
+                {
+                    Progress.EndRun();
+                }
                 hostMode = RunMode.From(mode);
                 log.Information("RINGO starting a {k} run", hostMode.Kind);
             }
+            playedTogether = transport.Connected || LinkDown;
             orig(self, mode, a, b);
         }
 
@@ -410,7 +483,7 @@ namespace RingoMP.Net
             hostInRun = reader.ReadBoolean();
             hostMode = RunMode.Read(reader);
             log.Information("RINGO host seed {s}, in a run={r}, {k}", Seed, hostInRun, hostMode.Kind);
-            if (hostInRun && Game.Class.ME == null)
+            if (hostInRun && Game.Class.ME?.data?.gameSeed != Seed)
             {
                 Progress.JoiningRun = true;
             }
@@ -419,7 +492,7 @@ namespace RingoMP.Net
         /// Whatever the host started, the others join; the same goes for coming back after a crash.
         void JoinRun(double dt)
         {
-            if (!HostLeadsStart || Role != NetRole.Client || !hostInRun || !Progress.Ready || Seed == startedSeed)
+            if (!HostLeadsStart || Role != NetRole.Client || !hostInRun || !ReadyToStart || Seed == startedSeed)
             {
                 joinWait = 0;
                 return;
@@ -437,32 +510,51 @@ namespace RingoMP.Net
                 log.Information("RINGO joining the host's {k} run, seed {s}", hostMode.Kind, Seed);
                 startedSeed = Seed;
                 launching = true;
-                Main.Class.ME!.launchGame(hostMode.ToLaunch(), null, null);
-                launching = false;
+                try
+                {
+                    Main.Class.ME!.launchGame(hostMode.ToLaunch(), null, null);
+                }
+                finally
+                {
+                    launching = false;
+                }
             }
         }
 
         void TrackLinks(double dt)
         {
             var links = transport.Links;
-            dropped.RemoveWhere(link => !links.Contains(link));
-            foreach (var link in links.Where(l => !dropped.Contains(l)).ToList())
+            if (dropped.Count != 0)
             {
+                dropped.RemoveWhere(link => !links.Contains(link));
+            }
+            foreach (var link in links)
+            {
+                if (dropped.Contains(link))
+                {
+                    continue;
+                }
                 var peer = PeerFor(link);
-                peer.DownSeconds = 0;
                 if (!peer.Up)
                 {
                     peer.Up = true;
                     OnLinkUp(peer);
+                    peer.DownSeconds = 0;
                 }
             }
-            foreach (var peer in peers.Values.Where(p => p.Up && !links.Contains(p.Slot)).ToList())
+            // DropPeer may remove a row, so walk from the last slot back.
+            for (var i = peers.Count - 1; i >= 0; i--)
             {
-                peer.Up = false;
-                OnLinkLost(peer);
-            }
-            foreach (var peer in peers.Values.Where(p => Direct(p) && !p.Up).ToList())
-            {
+                var peer = peers.Values[i];
+                if (!Direct(peer) || links.Contains(peer.Slot))
+                {
+                    continue;
+                }
+                if (peer.Up)
+                {
+                    peer.Up = false;
+                    OnLinkLost(peer);
+                }
                 peer.DownSeconds += dt;
                 if (peer.DownSeconds < GiveUpSeconds)
                 {
@@ -486,6 +578,7 @@ namespace RingoMP.Net
             // The host's link carries everyone else's heroes too.
             foreach (var remote in coop.Remotes.Values.Where(r => Role == NetRole.Client || r.Slot == peer.Slot))
             {
+                remote.Input.ReleaseAll();
                 remote.set_targetable(false);
             }
             if (Role == NetRole.Client)
@@ -506,7 +599,7 @@ namespace RingoMP.Net
             var cameBack = peer.EverUp;
             log.Information("RINGO the link to player {p} is up after {s:0.0}s, came back={b}", peer.Slot, peer.DownSeconds, cameBack);
             peer.EverUp = true;
-            everLinked = true;
+            playedTogether = everLinked = true;
             PeerLeft = false;
             seedTold = null;
             runTold = null;
@@ -520,6 +613,7 @@ namespace RingoMP.Net
             }
             if (Role == NetRole.Client)
             {
+                ownSlot = -1;
                 var fresh = Game.Class.ME == null;
                 transport.SendReliable(Packet.Build(PacketType.Join, w =>
                 {
@@ -535,14 +629,28 @@ namespace RingoMP.Net
         void OnJoin(int slot, BinaryReader reader)
         {
             var fresh = reader.ReadBoolean();
-            var id = reader.ReadUInt64();
+            var claimedId = reader.ReadUInt64();
+            var authenticatedId = transport is SteamTransport steam ? steam.Identity(slot) : 0;
+            var id = authenticatedId == 0 ? claimedId : authenticatedId;
             var peer = PeerFor(slot);
+            if (peer.SteamId != 0 && peer.SteamId != id)
+            {
+                // A different person filled a slot still held for reconnection.
+                ForgetPlayer(slot);
+                peer = new Peer(slot) { Up = true, EverUp = true };
+                peers[slot] = peer;
+            }
             peer.SteamId = id;
             Joins++;
             log.Information("RINGO player {p} joined, fresh={f}", slot, fresh);
             // Someone back under another number leaves the old one behind.
-            foreach (var old in peers.Values.Where(p => p.Slot != slot && p.SteamId == id && id != 0 && !p.Up).ToList())
+            foreach (var old in peers.Values.Where(p => p.Slot != slot && p.SteamId == id && id != 0).ToList())
             {
+                // The previous socket may not have delivered its close event yet.
+                if (old.Up)
+                {
+                    dropped.Add(old.Slot);
+                }
                 DropPeer(old.Slot);
             }
             // Someone quick to restart replaces the old link before it has timed out,
@@ -564,13 +672,8 @@ namespace RingoMP.Net
             }
         }
 
-        /// A player is gone: their hero goes, and the others hear of it.
-        void DropPeer(int slot)
+        void ForgetPlayer(int slot)
         {
-            if (!peers.Remove(slot))
-            {
-                return;
-            }
             log.Information("RINGO player {p} left the session", slot);
             coop.Remove(slot);
             Life.ForgetPeer(slot);
@@ -583,21 +686,32 @@ namespace RingoMP.Net
             }
             if (Role == NetRole.Host)
             {
-                transport.SendReliable(Packet.Build(PacketType.PeerGone, w => w.Write((byte)slot)));
+                transport.SendAll(Packet.Build(PacketType.PeerGone, w => w.Write((byte)slot)), true, slot);
             }
+        }
+
+        /// A player is gone: their hero goes, and the others hear of it.
+        void DropPeer(int slot)
+        {
+            if (!peers.Remove(slot))
+            {
+                return;
+            }
+            ForgetPlayer(slot);
             if (peers.Count == 0)
             {
                 GoOnAlone();
                 return;
             }
             ScaleMobs();
-            Notice.Say(Phrase.PartnerLeft);
+            Notice.Say(Phrase.MemberLeft);
         }
 
         /// The one who stays goes on alone. A player who joined has only puppets, so it
         /// takes the mobs over, and the room with them: the others may come back to it.
         void GoOnAlone()
         {
+            var hadPartners = everLinked;
             PeerLeft = true;
             peers.Clear();
             remembered.Clear();
@@ -607,22 +721,25 @@ namespace RingoMP.Net
                 coop.Remove(slot);
             }
             coop.Forget();
-            Life.Reset();
+            Life.Reset(continuing: true);
             Gathering.Reset();
+            Progress.Reset();
+            Look.Reset();
             if (Role == NetRole.Client)
             {
                 Role = NetRole.Host;
+                Seed ??= Random.Shared.Next();
                 // The seed it heard was this run's, and the next run needs another one.
                 runsStarted = 1;
-                foreach (var mob in Registry?.Mobs ?? [])
-                {
-                    mob.unlockAi();
-                }
+                SetMobAuthority(client: false);
                 // Its link only led to the host that is gone.
                 Detach();
                 PeerLeft = true;
             }
-            Notice.Say(Phrase.PartnerLeft);
+            if (hadPartners)
+            {
+                Notice.Say(Phrase.PartnerLeft);
+            }
         }
 
         static double LifeScale(Mob mob) =>
@@ -630,8 +747,13 @@ namespace RingoMP.Net
 
         /// Everything about a level carries its number: an arriving player must not
         /// apply what is left of the previous level, or of one it has not reached.
-        void SendForLevel(PacketType type, Action<BinaryWriter> body) =>
-            transport.SendReliable(LevelPacket(type, body));
+        void SendForLevel(PacketType type, Action<BinaryWriter> body)
+        {
+            if (transport.Connected)
+            {
+                transport.SendReliable(LevelPacket(type, body));
+            }
+        }
 
         byte[] LevelPacket(PacketType type, Action<BinaryWriter> body) => Packet.Build(type, w =>
         {
@@ -652,10 +774,14 @@ namespace RingoMP.Net
             transport.Update(dt);
             TrackLinks(dt);
             SayHello();
+            if (Game.Class.ME == null && Main.Class.ME?.curProcess is TitleScreen && !hostInRun)
+            {
+                Progress.EndRun();
+            }
             if (transport.Connected)
             {
                 Progress.Send(transport.SendReliable);
-                Look.Send(transport.SendReliable);
+                Look.Send(dt, transport.SendReliable);
             }
             // In this order: what piled up during a load must meet the new level number.
             TrackLevel();
@@ -677,26 +803,29 @@ namespace RingoMP.Net
             {
                 return;
             }
-            UpdateRemotes(game);
+            var present = UpdateRemotes(game);
             ScaleMobs();
             TellWaiting();
-            if (!coop.Remotes.Values.Any(r => !r.Away))
+            // Even the host playing alone can take an item before a friend joins.
+            Items.Update();
+            if (!present)
             {
+                Life.CancelRescue();
+                if (coop.Remotes.Count != 0 && Life.Local != DownState.Standing)
+                {
+                    Watch(game);
+                }
                 return;
             }
             RestoreLoadout();
-            foreach (var remote in coop.Remotes.Values)
-            {
-                Look.Update(remote);
-            }
+            Look.Update(coop);
             Life.Update(dt);
             Watch(game);
             Gathering.Update(dt);
-            Items.Update();
             heroTimer += dt;
             if (heroTimer >= HeroSendSeconds)
             {
-                heroTimer = 0;
+                heroTimer %= HeroSendSeconds;
                 SendHero();
             }
             if (Role == NetRole.Host)
@@ -704,7 +833,7 @@ namespace RingoMP.Net
                 mobTimer += dt;
                 if (mobTimer >= MobSendSeconds)
                 {
-                    mobTimer = 0;
+                    mobTimer %= MobSendSeconds;
                     SendMobs();
                 }
             }
@@ -712,20 +841,30 @@ namespace RingoMP.Net
 
         /// A player's hero appears once they are in the same level as this one, and is
         /// away while they are somewhere else.
-        void UpdateRemotes(Game game)
+        bool UpdateRemotes(Game game)
         {
-            if (transport.Connected && CoopSession.CanSpawn(game) && !game.hasCinematic())
+            if (HasSlot && transport.Connected && coop.Remotes.Count < peers.Count && CoopSession.CanSpawn(game) && !game.hasCinematic())
             {
-                foreach (var peer in peers.Values.Where(p => !coop.Remotes.ContainsKey(p.Slot) && Matches(p)).ToList())
+                for (var i = 0; i < peers.Count; i++)
                 {
-                    coop.Spawn(game, peer.Slot);
-                    runGame = game;
+                    var peer = peers.Values[i];
+                    if (!coop.Remotes.ContainsKey(peer.Slot) && Matches(peer))
+                    {
+                        coop.Spawn(game, peer.Slot);
+                        runGame = game;
+                    }
                 }
             }
-            foreach (var remote in coop.Remotes.Values)
+            var any = false;
+            for (var i = 0; i < coop.Remotes.Count; i++)
             {
-                remote.SetAway(!(peers.TryGetValue(remote.Slot, out var peer) && Matches(peer)));
+                var remote = coop.RemoteAt(i);
+                var present = HasSlot && transport.Connected && peers.TryGetValue(remote.Slot, out var peer)
+                    && (!Direct(peer) || peer.Up) && Matches(peer);
+                remote.SetAway(!present);
+                any |= present;
             }
+            return any;
         }
 
         /// A save continued by the host has a level whose mobs are partly gone, which
@@ -743,32 +882,30 @@ namespace RingoMP.Net
 
         void RestoreLoadout()
         {
-            if (loadoutToRestore is { } bytes)
+            if (loadoutToRestore is { } gear)
             {
                 loadoutToRestore = null;
-                using var reader = new BinaryReader(new MemoryStream(bytes));
-                Loadout.Apply(reader, Game.Class.ME.hero);
+                Loadout.Apply(gear, Game.Class.ME.hero);
                 log.Information("RINGO this player's gear is back");
             }
         }
 
         void TrackLevel()
         {
-            var level = Game.Class.ME?.curLevel;
-            if (level == null)
+            var game = Game.Class.ME;
+            if (game?.curLevel is not { } level)
             {
                 return;
             }
             if (ReferenceEquals(level, trackedLevel))
             {
                 // A new level comes with rooms of its own, so the ones known are this level's.
-                if (ReferenceEquals(Game.Class.ME, trackedGame))
+                if (ReferenceEquals(game, trackedGame))
                 {
-                    RememberRooms(Game.Class.ME, level);
+                    RememberRooms(game, level);
                 }
                 return;
             }
-            var game = Game.Class.ME;
             if (ReferenceEquals(game, trackedGame) && IsSideRoomMove(game, level))
             {
                 EnterRoom(game, level);
@@ -786,6 +923,7 @@ namespace RingoMP.Net
                 }
                 trackedGame = game;
                 runLevels.Clear();
+                savedLoadouts.Clear();
                 routeFound = false;
                 // A continued save starts deep in a run. Its levels so far are the way there.
                 foreach (var id in WaySoFar(game))
@@ -815,7 +953,7 @@ namespace RingoMP.Net
             dead.Clear();
             lastAnims.Clear();
             Gathering.Reset();
-            Items.Clear();
+            Items.Enter(level, newBiome: true);
             Life.OnNewLevel();
             Registry = new MobRegistry(level);
             roomRegistries[level] = Registry;
@@ -827,9 +965,35 @@ namespace RingoMP.Net
         {
             if (Role == NetRole.Client)
             {
-                foreach (var mob in Registry!.Mobs)
+                SetMobAuthority(Registry!, true);
+            }
+        }
+
+        // A change of host does not rebuild any level. Sleeping side rooms must
+        // also use the new authority when the team returns to them.
+        void SetMobAuthority(bool client)
+        {
+            foreach (var registry in roomRegistries.Values)
+            {
+                SetMobAuthority(registry, client);
+            }
+        }
+
+        static void SetMobAuthority(MobRegistry registry, bool client)
+        {
+            foreach (var mob in registry.Mobs)
+            {
+                if (mob.destroyed)
+                {
+                    continue;
+                }
+                if (client)
                 {
                     mob.lockAiS(PuppetAiLockSeconds);
+                }
+                else
+                {
+                    mob.unlockAi();
                 }
             }
         }
@@ -865,7 +1029,7 @@ namespace RingoMP.Net
             saidWaiting = false;
             lastAnims.Clear();
             Gathering.Reset();
-            Items.Clear();
+            Items.Enter(level);
             if (roomRegistries.TryGetValue(level, out var registry))
             {
                 Registry = registry;
@@ -982,7 +1146,7 @@ namespace RingoMP.Net
         void OnContents(BinaryReader reader)
         {
             var keys = new List<string>();
-            for (var left = reader.ReadInt32(); left > 0; left--)
+            for (var left = reader.ReadCount(65535); left > 0; left--)
             {
                 keys.Add(reader.ReadString());
             }
@@ -996,7 +1160,7 @@ namespace RingoMP.Net
                 return;
             }
             // What lay around is tracked again, so what was just taken out does not count as taken.
-            Items.Clear();
+            Items.Enter(level, rebuild: true);
             Registry = new MobRegistry(level, skipGone: true);
             roomRegistries[level] = Registry;
             LockPuppets();
@@ -1156,14 +1320,48 @@ namespace RingoMP.Net
         void SendMobs()
         {
             // A level holds well over a hundred mobs, and most are nowhere near anyone.
-            var heroes = coop.Remotes.Values.Where(r => !r.Away).Cast<Hero>().Append(Game.Class.ME.hero).ToList();
-            var alive = Registry!.Mobs.Where(m => !m.destroyed && m.life > 0 && heroes.Any(h => Near(m, h))).ToList();
+            if (Registry == null)
+            {
+                return;
+            }
+            Span<(int X, int Y)> positions = stackalloc (int, int)[MaxPlayers];
+            var hero = Game.Class.ME.hero;
+            positions[0] = (hero.cx, hero.cy);
+            var count = 1;
+            for (var i = 0; i < coop.Remotes.Count; i++)
+            {
+                var remote = coop.RemoteAt(i);
+                if (!remote.Away)
+                {
+                    positions[count++] = (remote.cx, remote.cy);
+                }
+            }
+            nearbyMobs.Clear();
+            var mobs = Registry.Mobs;
+            for (var i = 0; i < mobs.Count; i++)
+            {
+                var mob = mobs[i];
+                if (mob.destroyed || mob.life <= 0)
+                {
+                    continue;
+                }
+                var x = mob.cx;
+                var y = mob.cy;
+                for (var p = 0; p < count; p++)
+                {
+                    if (System.Math.Abs(x - positions[p].X) <= MobSyncRangeCells &&
+                        System.Math.Abs(y - positions[p].Y) <= MobSyncRangeCells)
+                    {
+                        nearbyMobs.Add(((ushort)i, mob));
+                        break;
+                    }
+                }
+            }
             var packet = LevelPacket(PacketType.MobStates, w =>
             {
-                w.Write((ushort)alive.Count);
-                foreach (var mob in alive)
+                w.Write((ushort)nearbyMobs.Count);
+                foreach (var (index, mob) in nearbyMobs)
                 {
-                    Registry.TryGetIndex(mob, out var index);
                     SendAnimIfChanged(mob, index);
                     new MobStateData
                     {
@@ -1181,9 +1379,6 @@ namespace RingoMP.Net
             });
             transport.SendUnreliable(packet);
         }
-
-        static bool Near(Mob mob, Hero hero) =>
-            System.Math.Abs(mob.cx - hero.cx) <= MobSyncRangeCells && System.Math.Abs(mob.cy - hero.cy) <= MobSyncRangeCells;
 
         /// A puppet has no AI to pick its animations, and without them a player
         /// could not see an attack coming. Only mobs in play are worth the traffic.
@@ -1241,7 +1436,7 @@ namespace RingoMP.Net
                     return true;
 
                 case PacketType.LoadoutBack:
-                    loadoutToRestore = reader.ReadBytes((int)(reader.BaseStream.Length - reader.BaseStream.Position));
+                    loadoutToRestore = LoadoutData.Read(reader);
                     return true;
 
                 case PacketType.Bye:
@@ -1292,24 +1487,41 @@ namespace RingoMP.Net
         {
             while (transport.TryReceive(out var packet, out var link))
             {
-                if (packet.Length == 0 || (Role == NetRole.Host && dropped.Contains(link)))
+                if (packet.Length == 0 || dropped.Contains(link))
                 {
                     continue;
                 }
-                // The others' words reach a player who joined through the host, with their number.
-                if (Role == NetRole.Client && (PacketType)packet[0] == PacketType.Relay)
+                var host = Role == NetRole.Host;
+                var slot = host ? link : SteamTransport.HostLink;
+                var offset = 0;
+                if (!host && (PacketType)packet[0] == PacketType.Relay)
                 {
-                    if (packet.Length > 2)
+                    if (packet.Length < 3 || !PacketRules.IsClientSlot(packet[1]) || packet[1] == ownSlot ||
+                        !PacketRules.Relayed((PacketType)packet[2]))
                     {
-                        Handle(packet[1], packet[2..]);
+                        continue;
                     }
+                    slot = packet[1];
+                    offset = 2;
+                }
+                var type = (PacketType)packet[offset];
+                if ((host ? !PacketRules.IsClientSlot(slot) || !PacketRules.FromClient(type) : !PacketRules.FromHost(type))
+                    || !PacketRules.ValidFrame(packet.AsSpan(offset)))
+                {
                     continue;
                 }
-                if (Role == NetRole.Host)
+                try
                 {
-                    PassOn(link, packet);
+                    Handle(slot, packet, offset);
+                    if (host && PacketRules.Relayed(type))
+                    {
+                        PassOn(slot, packet);
+                    }
                 }
-                Handle(Role == NetRole.Host ? link : SteamTransport.HostLink, packet);
+                catch (Exception e) when (e is EndOfStreamException or InvalidDataException or FormatException)
+                {
+                    log.Warning("RINGO ignored incomplete {packet} from slot {slot}: {reason}", type, slot, e.Message);
+                }
             }
         }
 
@@ -1317,20 +1529,19 @@ namespace RingoMP.Net
         void PassOn(int slot, byte[] packet)
         {
             var type = (PacketType)packet[0];
-            if (!Relayed.Contains(type))
-            {
-                return;
-            }
             if (Remembered.Contains(type))
             {
                 remembered[(slot, type)] = packet;
             }
-            transport.SendAll(RelayPacket(slot, packet), type != PacketType.HeroState, slot);
+            if (transport.Links.Count > 1)
+            {
+                transport.SendAll(RelayPacket(slot, packet), type != PacketType.HeroState, slot);
+            }
         }
 
-        void Handle(int slot, byte[] packet)
+        void Handle(int slot, byte[] packet, int offset)
         {
-            using var reader = new BinaryReader(new MemoryStream(packet));
+            using var reader = new BinaryReader(new MemoryStream(packet, offset, packet.Length - offset, writable: false));
             var type = (PacketType)reader.ReadByte();
             if (ReceiveOutsideLevels(slot, type, reader))
             {
@@ -1343,11 +1554,18 @@ namespace RingoMP.Net
             // Another game may announce a level this one has not reached yet.
             if (type == PacketType.LevelReady)
             {
-                peer.Signatures[(number, peerRoom)] = reader.ReadUInt64();
-                peer.Arrival = (number, peerRoom, reader.ReadString());
-                for (var left = reader.ReadInt32(); left > 0; left--)
+                var signature = reader.ReadUInt64();
+                var arrived = reader.ReadString();
+                var route = new Dictionary<byte, string>();
+                for (var left = reader.ReadCount(256); left > 0; left--)
                 {
-                    peer.Levels[reader.ReadByte()] = reader.ReadString();
+                    route[reader.ReadByte()] = reader.ReadString();
+                }
+                peer.Signatures[(number, peerRoom)] = signature;
+                peer.Arrival = (number, peerRoom, arrived);
+                foreach (var (index, id) in route)
+                {
+                    peer.Levels[index] = id;
                 }
                 log.Information("RINGO player {p} level {l} room {r} {id} signature {s:x}, match={m}",
                     slot, number, peerRoom, peer.Arrival.Value.Id, peer.Signatures[(number, peerRoom)], Matches(peer));
@@ -1358,7 +1576,7 @@ namespace RingoMP.Net
                 }
                 return;
             }
-            if (number != levelNumber || peerRoom != room)
+            if (number != levelNumber || peerRoom != room || Game.Class.ME?.hero == null)
             {
                 return;
             }
@@ -1396,7 +1614,11 @@ namespace RingoMP.Net
                     break;
 
                 case PacketType.ExitAccept when Role == NetRole.Host:
-                    Gathering.OnAccepted();
+                    Gathering.OnAccepted(slot, reader);
+                    break;
+
+                case PacketType.ExitFinish when fromHost:
+                    Gathering.OnFinished(reader);
                     break;
 
                 case PacketType.Rescue:
@@ -1417,7 +1639,14 @@ namespace RingoMP.Net
 
                 case PacketType.LoadoutSaved:
                     var owner = reader.ReadUInt64();
-                    savedLoadouts[owner] = reader.ReadBytes((int)(reader.BaseStream.Length - reader.BaseStream.Position));
+                    if (Role == NetRole.Host && peer.SteamId != 0 && peer.SteamId != owner)
+                    {
+                        throw new InvalidDataException("Loadout owner does not match the link");
+                    }
+                    var start = reader.BaseStream.Position;
+                    LoadoutData.Read(reader);
+                    reader.BaseStream.Position = start;
+                    savedLoadouts[owner] = reader.ReadBytes((int)(reader.BaseStream.Length - start));
                     break;
 
                 case PacketType.LevelContents when fromHost:
@@ -1466,9 +1695,15 @@ namespace RingoMP.Net
                     return;
                 }
                 allowDeath = true;
-                mob.life = 0;
-                mob.kill();
-                allowDeath = false;
+                try
+                {
+                    mob.life = 0;
+                    mob.kill();
+                }
+                finally
+                {
+                    allowDeath = false;
+                }
                 log.Information("RINGO mob {i} died by host order", index);
             }
         }

@@ -59,7 +59,12 @@ charset_of = {"ja": "japanese", "ko": "korean", "ru": "cyrillic", "zh": "schines
 source = open(translations, encoding="utf-8").read()
 table = source[source.index("Table = new()"):source.index("static string Current")]
 total = 0
-for phrase, body in re.findall(r"\[Phrase\.(\w+)\] = \[(.*?)\],\n", table, re.S):
+expected = set(re.findall(r"\b\w+\b", source.split("enum Phrase", 1)[1].split("}", 1)[0]))
+rows = re.findall(r"\[Phrase\.(\w+)\] = \[(.*?)\],\n", table, re.S)
+found = {key for key, _ in rows}
+if not rows or found != expected or len(rows) != len(found):
+    raise SystemExit(f"Missing, extra or duplicate translation rows: {sorted(found ^ expected)}")
+for phrase, body in rows:
     texts = re.findall(r'"((?:[^"\\]|\\.)*)"', body)
     assert len(texts) == len(languages), (phrase, len(texts))
     for language, text in zip(languages, texts):
@@ -69,3 +74,5 @@ for phrase, body in re.findall(r"\[Phrase\.(\w+)\] = \[(.*?)\],\n", table, re.S)
             total += len(missing)
             print("missing", language, phrase, "".join(missing))
 print("letters missing in all:", total)
+if total:
+    raise SystemExit(1)

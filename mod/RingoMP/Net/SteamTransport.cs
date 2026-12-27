@@ -24,9 +24,11 @@ namespace RingoMP.Net
         readonly Func<HSteamNetConnection>? dial;
         readonly Func<CSteamID, bool>? mayConnect;
         readonly int maxLinks;
+        readonly bool localTest;
         readonly HSteamListenSocket listener = HSteamListenSocket.Invalid;
         // A link is known from the moment it is accepted or dialled, and up once connected.
         readonly Dictionary<HSteamNetConnection, int> links = [];
+        readonly Dictionary<int, ulong> identities = [];
         readonly HashSet<int> up = [];
         double retryIn;
         bool dialling = true;
@@ -35,12 +37,38 @@ namespace RingoMP.Net
 
         public IReadOnlyCollection<int> Links => up;
 
-        SteamTransport(ILogger log, Func<HSteamListenSocket>? listen, Func<HSteamNetConnection>? dial, Func<CSteamID, bool>? mayConnect, int maxLinks)
+        /// The authenticated identity supplied by Steam. Local IP tests have none.
+        public ulong Identity(int link) => identities.GetValueOrDefault(link);
+
+        /// A measured round trip to this machine. Clients only have a direct
+        /// connection to the host, so no estimate is shown for other clients.
+        public int? PingMs(int link)
+        {
+            foreach (var (connection, slot) in links)
+            {
+                if (slot != link || !up.Contains(slot))
+                {
+                    continue;
+                }
+                var status = new SteamNetConnectionRealTimeStatus_t();
+                var lane = new SteamNetConnectionRealTimeLaneStatus_t();
+                if (SteamNetworkingSockets.GetConnectionRealTimeStatus(connection, ref status, 0, ref lane)
+                    == EResult.k_EResultOK && status.m_nPing >= 0)
+                {
+                    return status.m_nPing;
+                }
+            }
+            return null;
+        }
+
+        SteamTransport(ILogger log, Func<HSteamListenSocket>? listen, Func<HSteamNetConnection>? dial,
+            Func<CSteamID, bool>? mayConnect, int maxLinks, bool localTest = false)
         {
             this.log = log;
             this.dial = dial;
             this.mayConnect = mayConnect;
             this.maxLinks = maxLinks;
+            this.localTest = localTest;
             statusChanged = Callback<SteamNetConnectionStatusChangedCallback_t>.Create(OnStatusChanged);
             if (listen != null)
             {
@@ -65,16 +93,18 @@ namespace RingoMP.Net
 
         public static SteamTransport HostIp(ILogger log, ushort port, float lossPercent, int lagMs, int maxPlayers)
         {
-            var address = Address("0.0.0.0", port);
+            var address = Address("127.0.0.1", port);
             var options = TestOptions(lossPercent, lagMs);
-            return new SteamTransport(log, () => SteamNetworkingSockets.CreateListenSocketIP(ref address, options.Length, options), null, null, maxPlayers - 1);
+            return new SteamTransport(log, () => SteamNetworkingSockets.CreateListenSocketIP(ref address, options.Length, options),
+                null, null, maxPlayers - 1, localTest: true);
         }
 
         public static SteamTransport JoinIp(ILogger log, string host, ushort port, float lossPercent, int lagMs)
         {
             var address = Address(host, port);
             var options = TestOptions(lossPercent, lagMs);
-            return new SteamTransport(log, null, () => SteamNetworkingSockets.ConnectByIPAddress(ref address, options.Length, options), null, 1);
+            return new SteamTransport(log, null, () => SteamNetworkingSockets.ConnectByIPAddress(ref address, options.Length, options),
+                null, 1, localTest: true);
         }
 
         static SteamNetworkingIPAddr Address(string host, ushort port)
@@ -110,7 +140,7 @@ namespace RingoMP.Net
                 IntPtr.Zero, type, (IntPtr)(&bits));
         }
 
-        bool IsHost => listener != HSteamListenSocket.Invalid;
+        public bool Listening => listener != HSteamListenSocket.Invalid;
 
         void OnStatusChanged(SteamNetConnectionStatusChangedCallback_t change)
         {
@@ -130,26 +160,27 @@ namespace RingoMP.Net
 
                 case ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_ClosedByPeer:
                 case ESteamNetworkingConnectionState.k_ESteamNetworkingConnectionState_ProblemDetectedLocally:
-                    log.Information("RINGO link closed: {reason}", change.m_info.m_szEndDebug);
                     // What arrived before the close still counts: a goodbye, for one.
                     if (links.TryGetValue(change.m_hConn, out var closing))
                     {
+                        log.Information("RINGO link closed: {reason}", change.m_info.m_szEndDebug);
                         Drain(change.m_hConn, closing);
+                        SteamNetworkingSockets.CloseConnection(change.m_hConn, CloseReason, null, false);
+                        Lose(change.m_hConn);
                     }
-                    SteamNetworkingSockets.CloseConnection(change.m_hConn, CloseReason, null, false);
-                    Lose(change.m_hConn);
                     break;
             }
         }
 
         void Accept(SteamNetConnectionStatusChangedCallback_t change)
         {
-            // A dialled connection reports this state too, without a listen socket.
-            if (change.m_info.m_hListenSocket == HSteamListenSocket.Invalid)
+            // Callbacks are shared between current, retiring and unrelated sockets.
+            if (!Listening || change.m_info.m_hListenSocket != listener)
             {
                 return;
             }
-            if ((mayConnect != null && !mayConnect(change.m_info.m_identityRemote.GetSteamID())) || links.Count >= maxLinks)
+            var identity = change.m_info.m_identityRemote.GetSteamID();
+            if (links.Count >= maxLinks || mayConnect != null && (!mayConnect(identity) || identities.ContainsValue(identity.m_SteamID)))
             {
                 log.Information("RINGO turned a connection away, {n} of {m} links taken", links.Count, maxLinks);
                 SteamNetworkingSockets.CloseConnection(change.m_hConn, CloseReason, null, false);
@@ -161,8 +192,16 @@ namespace RingoMP.Net
             {
                 link++;
             }
+            if (SteamNetworkingSockets.AcceptConnection(change.m_hConn) != EResult.k_EResultOK)
+            {
+                SteamNetworkingSockets.CloseConnection(change.m_hConn, CloseReason, null, false);
+                return;
+            }
             links[change.m_hConn] = link;
-            SteamNetworkingSockets.AcceptConnection(change.m_hConn);
+            if (mayConnect != null)
+            {
+                identities[link] = identity.m_SteamID;
+            }
         }
 
         void Lose(HSteamNetConnection connection)
@@ -170,13 +209,19 @@ namespace RingoMP.Net
             if (links.Remove(connection, out var link))
             {
                 up.Remove(link);
+                identities.Remove(link);
                 retryIn = RetrySeconds;
             }
         }
 
         public void Update(double dt)
         {
-            SteamAPI.RunCallbacks();
+            // SteamLobby owns the global callback pump in a regular game.
+            // The local IP test harness runs without a lobby.
+            if (localTest)
+            {
+                SteamAPI.RunCallbacks();
+            }
             SteamNetworkingSockets.RunCallbacks();
             if (dial != null && dialling && links.Count == 0)
             {
@@ -191,7 +236,7 @@ namespace RingoMP.Net
                     }
                 }
             }
-            foreach (var (connection, link) in links.ToList())
+            foreach (var (connection, link) in links)
             {
                 Receive(connection, link);
             }
@@ -202,11 +247,20 @@ namespace RingoMP.Net
             var count = SteamNetworkingSockets.ReceiveMessagesOnConnection(connection, messages, MaxMessagesPerUpdate);
             for (var i = 0; i < count; i++)
             {
-                var message = SteamNetworkingMessage_t.FromIntPtr(messages[i]);
-                var packet = new byte[message.m_cbSize];
-                System.Runtime.InteropServices.Marshal.Copy(message.m_pData, packet, 0, packet.Length);
-                inbox.Enqueue((packet, link));
-                SteamNetworkingMessage_t.Release(messages[i]);
+                try
+                {
+                    var message = SteamNetworkingMessage_t.FromIntPtr(messages[i]);
+                    if (message.m_cbSize is > 0 and <= Packet.MaxBytes)
+                    {
+                        var packet = new byte[message.m_cbSize];
+                        System.Runtime.InteropServices.Marshal.Copy(message.m_pData, packet, 0, packet.Length);
+                        inbox.Enqueue((packet, link));
+                    }
+                }
+                finally
+                {
+                    SteamNetworkingMessage_t.Release(messages[i]);
+                }
             }
             return count;
         }
@@ -269,7 +323,7 @@ namespace RingoMP.Net
             {
                 SteamNetworkingSockets.CloseConnection(connection, CloseReason, null, false);
             }
-            if (IsHost)
+            if (Listening)
             {
                 SteamNetworkingSockets.CloseListenSocket(listener);
             }

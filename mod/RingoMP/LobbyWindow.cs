@@ -1,45 +1,41 @@
+using dc;
 using dc.ui;
 using HaxeProxy.Runtime;
 using ModCore.Utilities;
 
 namespace RingoMP
 {
-    /// One line of the lobby: what it says, a second line under it, and what choosing it does.
-    /// The id names a line whose words change, so that the cursor stays on it.
-    public sealed record LobbyEntry(string Label, string? Detail = null, Action? Choose = null, bool Heading = false, string? Id = null)
-    {
-        public string Key => Id ?? Label;
-    }
-
-    /// The lobby in the game's own options window, so it looks like the game and
-    /// answers the mouse, the keyboard and the gamepad the way the options do.
+    /// Keep native input, scrolling, pointer hit areas and the game's selection effect.
+    /// The roster and feedback live outside the scroller, so they never steal focus.
     public class LobbyWindow : OptionsBase
     {
-        const double ScrollerHeight = 1;
+        [ThreadStatic] static LobbyPage? opening;
 
-        // The game builds the first page while the window is still being made.
-        [ThreadStatic] static Func<IReadOnlyList<LobbyEntry>>? opening;
+        LobbyPage page;
+        readonly Action<Choice> choose;
+        readonly Func<bool> navigateBack;
+        LobbyPanel? panel;
+        int lastCursor = -1;
+        Choice? beforePending;
 
-        readonly Func<IReadOnlyList<LobbyEntry>> page;
-        List<LobbyEntry> lines = [];
-
-        LobbyWindow(Pause? pause, Func<IReadOnlyList<LobbyEntry>> page) : base(pause)
+        LobbyWindow(Pause? pause, LobbyPage page, Action<Choice> choose, Func<bool> navigateBack) : base(pause)
         {
+            this.choose = choose;
+            this.navigateBack = navigateBack;
             this.page = page;
             killOnBack = true;
-            // Leaving the window asks which page it was on, and this one is the window's only page.
             curSection = new OptionsSection.AM_Main();
             mainSection = curSection;
-            curWidgetId = -1;
-            Refresh();
+            Refresh(page, page.Entries[page.Find(null)].Key);
         }
 
-        public static LobbyWindow Open(Pause? pause, Func<IReadOnlyList<LobbyEntry>> page)
+        internal static LobbyWindow Open(Pause? pause, LobbyPage page, Action<Choice> choose, Func<bool> navigateBack)
         {
+            // The game calls buildCurSection before the derived constructor runs.
             opening = page;
             try
             {
-                return new LobbyWindow(pause, page);
+                return new LobbyWindow(pause, page, choose, navigateBack);
             }
             finally
             {
@@ -47,38 +43,93 @@ namespace RingoMP
             }
         }
 
-        /// Builds the page again where it stands. The cursor stays on the line it was on,
-        /// wherever that moved to, or else starts on something to choose, not on a line
-        /// that only tells.
-        public void Refresh()
-        {
-            var was = curWidgetId >= 0 && curWidgetId < lines.Count ? lines[curWidgetId].Key : null;
-            var next = Entries().Where(e => !e.Heading).ToList();
-            var at = next.FindIndex(e => e.Key == was);
-            curWidgetId = at >= 0 ? at : System.Math.Max(0, next.FindIndex(e => e.Choose != null));
-            setSection(curSection);
-        }
+        internal Choice? Focused => page != null && curWidgetId >= 0 && curWidgetId < page.Entries.Count
+            ? page.Entries[curWidgetId].Key : null;
 
-        IReadOnlyList<LobbyEntry> Entries() => (page ?? opening)?.Invoke() ?? [];
+        internal LobbyPage Page => page;
+
+        internal void Refresh(LobbyPage next, Choice? restore = null)
+        {
+            if (page.State.Pending == null && next.State.Pending != null)
+            {
+                beforePending = Focused;
+            }
+            var previous = page.State.Pending == null ? Focused : beforePending;
+            curWidgetId = next.Find(restore ?? (page.State.RoomId == next.State.RoomId ? previous : null));
+            var keepWidgets = !ReferenceEquals(next, page) && page.Entries.SequenceEqual(next.Entries);
+            page = next;
+            if (!keepWidgets || widgets.length != next.Entries.Count)
+            {
+                setSection(curSection);
+            }
+            DrawPanel();
+        }
 
         public override void buildCurSection()
         {
-            title.text = Translations.Get(Phrase.MenuMultiplayer).AsHaxeString();
-            createScroller(ScrollerHeight);
-            var flow = scrollerFlow;
-            var entries = Entries();
-            lines = entries.Where(e => !e.Heading).ToList();
+            createScroller(1);
+            var current = (page ?? opening)!;
+            var entries = current.Entries;
+            scrollerFlow.set_paddingTop(pixel(current.Guide ? 197 : 28));
+            scrollerFlow.set_paddingBottom(pixel(7));
+            scrollerFlow.set_verticalSpacing(pixel(entries.Count switch { <= 6 => 17, 7 => 12, _ => 10 }));
             foreach (var entry in entries)
             {
-                if (entry.Heading)
-                {
-                    addSeparator(entry.Label.AsHaxeString(), flow);
-                    continue;
-                }
                 var spacing = 0;
-                var choose = entry.Choose;
-                addSimpleWidget(entry.Label.AsHaxeString(), entry.Detail?.AsHaxeString(), new HlAction(() => choose?.Invoke()), ref spacing, flow);
+                var widget = addSimpleWidget(entry.Label.AsHaxeString(), null, new HlAction(() => choose(entry.Key)),
+                    ref spacing, scrollerFlow);
+                // The native pointer area normally extends into the right column.
+                for (var i = 0; i < widget.children.length; i++)
+                {
+                    if (widget.children.getDyn(i) is dc.h2d.Interactive area)
+                    {
+                        area.width = Boot.Class.ME.s2d.width * 0.42;
+                        area.height += pixel(4);
+                        area.y -= pixel(2);
+                    }
+                    else if (widget.children.getDyn(i) is dc.h2d.Flow text && text.children.length > 0 &&
+                        text.children.getDyn(0) is dc.h2d.Text label)
+                    {
+                        if (entry.Danger)
+                        {
+                            label.set_textColor(LobbyPanel.Coral);
+                        }
+                        LobbyPanel.Fit(label, Boot.Class.ME.s2d.width * 0.41);
+                    }
+                }
             }
+        }
+
+        public override void onQuit()
+        {
+            if (navigateBack?.Invoke() != true)
+            {
+                base.onQuit();
+            }
+        }
+
+        public override void onResize()
+        {
+            base.onResize();
+            lastCursor = -1;
+        }
+
+        public override void update()
+        {
+            base.update();
+            if (!destroyed && page != null && curWidgetId != lastCursor)
+            {
+                DrawPanel();
+            }
+        }
+
+        void DrawPanel()
+        {
+            lastCursor = curWidgetId;
+            panel?.Remove();
+            title.set_text(Translations.Get(Phrase.MenuMultiplayer).AsHaxeString());
+            title.x = System.Math.Round((Boot.Class.ME.s2d.width - title.textWidth) / 2.0);
+            panel = new LobbyPanel(root, page, curWidgetId);
         }
     }
 }

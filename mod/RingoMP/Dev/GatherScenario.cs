@@ -99,6 +99,8 @@ namespace RingoMP.Dev
                 yield return step;
             }
             yield return Expect("door press starts waiting", () => Gathering.LocalWaiting);
+            Check("door count is one of two", Gathering.ReadyAtDoor == 1 && Gathering.Total == 2);
+            Picture("door");
             yield return Seconds(HoldSeconds);
             Check("waiting alone does not leave the level", ReferenceEquals(CurrentGame.curLevel, CurrentLevel));
 
@@ -155,6 +157,8 @@ namespace RingoMP.Dev
                 yield return step;
             }
             yield return Expect("both wait", () => Gathering.LocalWaiting && Gathering.PeerWaiting);
+            yield return Expect("different doors are shown", () => Gathering.DifferentDoors);
+            Picture("different-doors");
             yield return Seconds(HoldSeconds);
             Check("different doors do not leave the level", ReferenceEquals(CurrentGame.curLevel, CurrentLevel));
             if (IsClient)

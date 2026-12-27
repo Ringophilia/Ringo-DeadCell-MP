@@ -1,6 +1,3 @@
-using dc;
-using dc.h2d;
-
 namespace RingoMP
 {
     /// Everything this mod says to a player.
@@ -20,6 +17,21 @@ namespace RingoMP
         ActionCreateRoom, ActionCreateRoomHelp, ActionRefresh, ActionStartRun, ActionContinueRun,
         ActionInvite, ActionInviteHelp, ActionKick, ActionKickPlayer, ActionVisibility, VisibilityHelp, NewRoomsHelp,
         LockHelp, ActionCloseRoom, ActionLeaveRoom, ActionBack, ActionDailyRun, ActionDailyRunHelp,
+        CreatingRoom, JoiningRoom, RefreshFailed, OverlayDisabled, SettingsFailed,
+        ActionJoinRoom, RoomSettings, RoomMembers, MemberYou, SlotOpen,
+        RoomFull, FilterAll, FilterFriends, FriendsRoom, ListAvailable,
+        ListUnavailable, AutoRefresh, EmptyHint, ActionCancel, ConfirmPrompt,
+        HostSoloHint, TeamReady, ConnectingPlayers,
+        ActionLock, ActionUnlock, ActionMakePublic, ActionMakeFriends, UnlockHint,
+        BackHint, JoinRunHint, DoorCount, RescueHold, RescueTime,
+        MemberLeft,
+        Guide, GuideDoor, GuideDoorBody, GuideRescue, GuideRescueBody,
+        GuideLoot, GuideLootBody, GuideProgress, GuideProgressBody, NewRunWarning,
+        IncompatibleRoom,
+        BrowseRooms, NextPage, PreviousPage,
+        HostUnavailable,
+        LeaveForSolo,
+        YouLeft, NowHosting,
     }
 
     /// The game's own languages, each with its text in one column. What a language
@@ -29,7 +41,10 @@ namespace RingoMP
         public static readonly string[] Languages = ["en", "de", "es", "fr", "it", "ja", "ko", "pl", "pt", "ru", "tr", "zh", "zh-tw"];
 
         /// Language variants that read the same.
-        static readonly Dictionary<string, string> Aliases = new() { ["es-es"] = "es" };
+        static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["es-es"] = "es", ["zh-cn"] = "zh", ["zh-hans"] = "zh", ["zh-hant"] = "zh-tw",
+        };
 
         static readonly Dictionary<Phrase, string[]> Table = new()
         {
@@ -655,13 +670,322 @@ namespace RingoMP
                 "Boss Rush 和训练从游戏里的门开始  所有人一起进入",
                 "Boss Rush 和訓練從遊戲裡的門開始，所有人一起進入",
             ],
+            [Phrase.CreatingRoom] = [
+                "Creating room...", "Raum wird erstellt...", "Creando sala...", "Création du salon...", "Creazione stanza...",
+                "ルームを作成中...", "방 생성 중...", "Tworzenie pokoju...", "Criando sala...", "Создание комнаты...", "Oda kuruluyor...",
+                "正在创建房间...", "正在建立房間...",
+            ],
+            [Phrase.JoiningRoom] = [
+                "Joining room...", "Beitritt läuft...", "Entrando en la sala...", "Connexion au salon...",
+                "Accesso alla stanza...", "ルームに参加中...", "방 참가 중...", "Dołączanie do pokoju...", "Entrando na sala...",
+                "Вход в комнату...", "Odaya katılıyorsun...", "正在加入房间...", "正在加入房間...",
+            ],
+            [Phrase.RefreshFailed] = [
+                "Could not load rooms. Try refreshing.", "Räume nicht geladen. Erneut versuchen.",
+                "Error al buscar salas. Actualiza la lista.", "Échec de la recherche. Actualisez la liste.",
+                "Ricerca fallita. Aggiorna la lista.", "検索失敗。リストを更新してください", "검색 실패. 목록을 다시 불러오세요",
+                "Błąd wyszukiwania. Odśwież listę.", "Falha ao buscar salas. Atualize a lista.",
+                "Поиск не удался. Обновите список.", "Odalar bulunamadı. Listeyi yenile.", "房间列表加载失败  请重试", "房間列表載入失敗，請重新整理",
+            ],
+            [Phrase.OverlayDisabled] = [
+                "Enable the Steam overlay to send invites", "Steam-Overlay für Einladungen aktivieren",
+                "Activa la interfaz de Steam para invitar", "Activez l'overlay Steam pour inviter",
+                "Attiva l'overlay di Steam per invitare", "招待には Steam オーバーレイが必要です", "초대하려면 Steam 오버레이를 켜세요",
+                "Włącz nakładkę Steam, aby zapraszać", "Ative o overlay do Steam para convidar",
+                "Для приглашений включите оверлей Steam", "Davet için Steam arayüzünü aç", "请先开启 Steam 游戏内界面再邀请好友",
+                "請先開啟 Steam 遊戲內介面再呼叫好友",
+            ],
+            [Phrase.SettingsFailed] = [
+                "Could not change room settings. Try again.", "Änderung fehlgeschlagen. Erneut versuchen.",
+                "Error al cambiar la sala. Inténtalo de nuevo.", "Modification impossible. Réessayez.",
+                "Modifica non riuscita. Riprova.", "ルームの設定に失敗しました。もう一度お試しください", "설정 변경 실패. 다시 시도하세요",
+                "Nie zmieniono ustawień. Spróbuj ponownie.", "Erro ao alterar a sala. Tente de novo.",
+                "Ошибка изменения настроек. Повторите попытку.", "Ayarlar değişmedi. Tekrar dene.", "房间设置未更改  请重试", "房間設定未變更，請再試一次",
+            ],
+            [Phrase.ActionJoinRoom] = [
+                "Join {0}", "Bei {0} mitspielen", "Unirse a {0}", "Rejoindre {0}", "Unisciti a {0}", "{0} に参加", "{0} 참가",
+                "Dołącz do {0}", "Entrar em {0}", "Войти к {0}", "{0} odasına katıl", "加入 {0}", "加入 {0}",
+            ],
+            [Phrase.RoomSettings] = [
+                "Manage room", "Raum verwalten", "Gestionar sala", "Gérer le salon", "Gestisci stanza", "ルーム管理", "방 관리",
+                "Zarządzaj pokojem", "Gerenciar sala", "Управление комнатой", "Odayı yönet", "管理房间", "管理房間",
+            ],
+            [Phrase.RoomMembers] = [
+                "Players", "Spieler", "Jugadores", "Joueurs", "Giocatori", "プレイヤー", "플레이어", "Gracze", "Jogadores", "Игроки",
+                "Oyuncular", "房间成员", "房間成員",
+            ],
+            [Phrase.MemberYou] = [
+                "You", "Du", "Tú", "Vous", "Tu", "自分", "나", "Ty", "Você", "Вы", "Sen", "你", "你",
+            ],
+            [Phrase.SlotOpen] = [
+                "Empty slot", "Freier Platz", "Plaza libre", "Place libre", "Posto libero", "空き", "빈자리", "Wolne miejsce",
+                "Vaga livre", "Свободное место", "Boş yer", "空位", "空位",
+            ],
+            [Phrase.RoomFull] = [
+                "Room full", "Raum voll", "Sala llena", "Salon complet", "Stanza piena", "満員", "방 가득 참", "Pokój jest pełny",
+                "Sala cheia", "Комната заполнена", "Oda dolu", "房间已满", "房間已滿",
+            ],
+            [Phrase.FilterAll] = [
+                "Show all rooms", "Alle Räume anzeigen", "Todas las salas", "Tous les salons", "Tutte le stanze", "すべてのルーム",
+                "모든 방", "Wszystkie pokoje", "Todas as salas", "Все комнаты", "Tüm odalar", "显示全部房间", "顯示全部房間",
+            ],
+            [Phrase.FilterFriends] = [
+                "Show friends only", "Nur Freunde anzeigen", "Solo amigos", "Amis uniquement", "Solo amici", "フレンドのみ", "친구만 보기",
+                "Tylko znajomi", "Só amigos", "Только друзья", "Sadece arkadaşlar", "只看好友房间", "只看好友房間",
+            ],
+            [Phrase.FriendsRoom] = [
+                "Friend's room", "Raum eines Freundes", "Sala de un amigo", "Salon d'un ami", "Stanza di un amico", "フレンドのルーム",
+                "친구의 방", "Pokój znajomego", "Sala de amigo", "Комната друга", "Arkadaş odası", "好友房间", "好友房間",
+            ],
+            [Phrase.ListAvailable] = [
+                "Open rooms", "Offene Räume", "Salas abiertas", "Salons ouverts", "Stanze aperte", "参加できるルーム", "참가 가능한 방",
+                "Otwarte pokoje", "Salas abertas", "Открытые комнаты", "Açık odalar", "可加入的房间", "可加入的房間",
+            ],
+            [Phrase.ListUnavailable] = [
+                "Full or locked", "Voll oder gesperrt", "Llenas o bloqueadas", "Complets ou verrouillés", "Piene o bloccate",
+                "満員またはロック中", "가득 차거나 잠긴 방", "Pełne lub zamknięte", "Cheias ou trancadas", "Полн. или закрыты", "Dolu veya kilitli",
+                "已满或锁定", "已滿或鎖定",
+            ],
+            [Phrase.AutoRefresh] = [
+                "Refreshes every {0}s", "Aktualisierung alle {0} Sek.", "Se actualiza cada {0} s",
+                "Actualisation toutes les {0} s", "Aggiorna ogni {0} s", "{0}秒ごとに自動更新", "{0}초마다 새로 고침", "Odświeżanie co {0} s",
+                "Atualiza a cada {0} s", "Обновление каждые {0} с", "Her {0} sn yenilenir", "每 {0} 秒自动刷新", "每 {0} 秒自動重新整理",
+            ],
+            [Phrase.EmptyHint] = [
+                "Create a room and invite friends on Steam", "Erstelle einen Raum und lade Steam-Freunde ein",
+                "Crea una sala e invita a tus amigos en Steam", "Créez un salon et invitez vos amis sur Steam",
+                "Crea una stanza e invita amici su Steam", "ルームを作って Steam のフレンドを招待しよう", "방을 만들고 Steam 친구를 초대하세요",
+                "Utwórz pokój i zaproś znajomych ze Steam", "Crie uma sala e convide amigos no Steam",
+                "Создайте комнату и пригласите друзей в Steam", "Bir oda kur ve Steam arkadaşlarını davet et",
+                "创建房间后可通过 Steam 邀请好友", "建立房間後，可透過 Steam 呼叫好友",
+            ],
+            [Phrase.ActionCancel] = [
+                "Cancel", "Abbrechen", "Cancelar", "Annuler", "Annulla", "キャンセル", "취소", "Anuluj", "Cancelar", "Отмена", "İptal",
+                "取消", "取消",
+            ],
+            [Phrase.ConfirmPrompt] = [
+                "Are you sure?", "Bist du sicher?", "¿Confirmas la acción?", "Confirmer cette action ?", "Confermi?", "よろしいですか?",
+                "계속할까요?", "Na pewno?", "Tem certeza?", "Вы уверены?", "Emin misin?", "确认执行此操作?", "確定要執行此操作？",
+            ],
+            [Phrase.HostSoloHint] = [
+                "You can start now. Friends can join later.", "Starte jetzt. Freunde können später beitreten.",
+                "Puedes empezar ya. Tus amigos podrán unirse después.",
+                "Commencez maintenant. Vos amis pourront vous rejoindre plus tard.",
+                "Puoi iniziare ora. Gli amici possono unirsi dopo.", "先に開始してもフレンドは途中参加できます", "먼저 시작해도 친구가 나중에 참가할 수 있습니다",
+                "Możesz zacząć teraz. Znajomi dołączą później.", "Comece agora. Amigos podem entrar depois.",
+                "Можно начать сейчас. Друзья могут войти позже.", "Şimdi başla. Arkadaşların sonra katılabilir.",
+                "可以先开始游戏  好友可中途加入", "可以先開始遊戲，好友可中途加入",
+            ],
+            [Phrase.TeamReady] = [
+                "Everyone is ready", "Alle sind bereit", "Todos listos", "Tout le monde est prêt", "Tutti pronti", "全員準備完了",
+                "모두 준비 완료", "Wszyscy gotowi", "Todos prontos", "Все готовы", "Herkes hazır", "全员就绪", "全員已準備好",
+            ],
+            [Phrase.ConnectingPlayers] = [
+                "Connecting players...", "Verbindung wird aufgebaut...", "Conectando jugadores...", "Connexion des joueurs...",
+                "Connessione giocatori...", "プレイヤーと接続中...", "플레이어 연결 중...", "Łączenie graczy...", "Conectando jogadores...",
+                "Подключение игроков...", "Oyuncular bağlanıyor...", "正在连接队友...", "正在連線隊友...",
+            ],
+            [Phrase.ActionLock] = [
+                "Lock room", "Raum sperren", "Bloquear sala", "Verrouiller le salon", "Blocca stanza", "ルームをロック", "방 잠그기",
+                "Zablokuj pokój", "Trancar sala", "Запереть комнату", "Odayı kilitle", "锁定房间", "鎖定房間",
+            ],
+            [Phrase.ActionUnlock] = [
+                "Unlock room", "Raum entsperren", "Desbloquear sala", "Déverrouiller le salon", "Sblocca stanza", "ロックを解除",
+                "잠금 해제", "Odblokuj pokój", "Destrancar sala", "Открыть комнату", "Kilidi aç", "解除锁定", "解除鎖定",
+            ],
+            [Phrase.ActionMakePublic] = [
+                "Make public", "Öffentlich machen", "Hacer pública", "Ouvrir à tous", "Rendi pubblica", "全員に公開", "전체 공개로 변경",
+                "Udostępnij wszystkim", "Tornar pública", "Открыть для всех", "Herkese aç", "改为所有人可见", "改為所有人可見",
+            ],
+            [Phrase.ActionMakeFriends] = [
+                "Limit to friends", "Nur für Freunde", "Solo para amigos", "Limiter aux amis", "Limita agli amici", "フレンドのみに変更",
+                "친구만으로 변경", "Tylko dla znajomych", "Limitar a amigos", "Только для друзей", "Arkadaşlarla sınırla", "改为仅好友可见",
+                "改為僅好友可見",
+            ],
+            [Phrase.UnlockHint] = [
+                "Unlock the room to let friends join", "Entsperre den Raum für Freunde",
+                "Desbloquea la sala para que entren amigos", "Déverrouillez pour accueillir vos amis",
+                "Sblocca la stanza per far entrare gli amici", "ロックを解除するとフレンドが参加できます", "친구가 참가하려면 방 잠금을 해제하세요",
+                "Odblokuj pokój dla znajomych", "Destranque a sala para os amigos entrarem", "Откройте комнату для друзей",
+                "Arkadaşların için kilidi aç", "解锁后好友才能加入", "解除鎖定後好友才能加入",
+            ],
+            [Phrase.BackHint] = [
+                "Go back and stay in the room", "Zurück und im Raum bleiben", "Volver sin salir de la sala",
+                "Retour sans quitter le salon", "Indietro senza uscire dalla stanza", "ルームに残ったまま戻る", "방에 남은 채로 돌아가기",
+                "Wróć bez wychodzenia z pokoju", "Voltar sem sair da sala", "Назад без выхода из комнаты", "Odadan ayrılmadan dön",
+                "返回菜单并保留联机状态", "返回選單並保留連線狀態",
+            ],
+            [Phrase.JoinRunHint] = [
+                "Your hero will catch up with the host automatically", "Du folgst dem Host automatisch",
+                "Al entrar seguirás al anfitrión de forma automática", "Vous rejoindrez automatiquement l'hôte",
+                "Raggiungerai automaticamente l'host", "自動的にホストに合流します", "자동으로 방장을 따라갑니다", "Automatycznie dołączysz do hosta",
+                "Você seguirá o anfitrião automaticamente", "Герой автоматически догонит хоста",
+                "Kurucuya otomatik olarak yetişirsin", "加入后会自动追上房主的关卡进度", "加入後會自動追上房主的關卡進度",
+            ],
+            [Phrase.DoorCount] = [
+                "At the door {0}/{1}   Press again to cancel",
+                "An der Tür {0}/{1}   Zum Abbrechen erneut drücken",
+                "En la puerta {0}/{1}   Pulsa otra vez para cancelar",
+                "À la porte {0}/{1}   Appuyez à nouveau pour annuler",
+                "Alla porta {0}/{1}   Premi di nuovo per annullare",
+                "扉で待機中 {0}/{1}   もう一度押すとキャンセル",
+                "문 앞에서 대기 중 {0}/{1}   다시 누르면 취소",
+                "Przy drzwiach {0}/{1}   Naciśnij ponownie, aby anulować",
+                "Na porta {0}/{1}   Pressione de novo para cancelar",
+                "У двери {0}/{1}   Нажмите ещё раз для отмены",
+                "Kapıda {0}/{1}   İptal için tekrar bas",
+                "门口集合 {0}/{1}   再按一次取消",
+                "門口集合 {0}/{1}   再按一次取消",
+            ],
+            [Phrase.RescueHold] = [
+                "Hold interact to rescue {0}", "Interagieren halten, um {0} zu retten", "Mantén interactuar para salvar a {0}",
+                "Maintenez Interagir pour sauver {0}", "Tieni premuto Interagisci per salvare {0}", "調べるを長押しで {0} を救助",
+                "상호작용을 길게 눌러 {0} 구조", "Przytrzymaj interakcję, by ratować {0}", "Segure interagir para salvar {0}",
+                "Удерживайте действие для спасения {0}", "{0} için etkileşimi basılı tut", "按住交互键救援 {0}", "按住互動鍵救援 {0}",
+            ],
+            [Phrase.RescueTime] = [
+                "Rescue time   {0}s", "Zeit zur Rettung   {0} Sek.", "Tiempo de rescate   {0} s", "Sauvetage   {0} s",
+                "Tempo di soccorso   {0} s", "救助まで   {0}秒", "구조 시간   {0}초", "Czas na ratunek   {0} s", "Tempo de resgate   {0} s",
+                "Время на спасение   {0} с", "Kurtarma süresi   {0} sn", "等待救援   {0} 秒", "等待救援   {0} 秒",
+            ],
+            [Phrase.MemberLeft] = [
+                "A player left the room", "Ein Spieler hat den Raum verlassen", "Un jugador salió de la sala",
+                "Un joueur a quitté le salon", "Un giocatore ha lasciato la stanza", "プレイヤーが退出しました", "플레이어가 방을 나갔습니다",
+                "Gracz opuścił pokój", "Um jogador saiu da sala", "Игрок вышел из комнаты", "Bir oyuncu odadan ayrıldı",
+                "有队友离开了房间", "有隊友離開了房間",
+            ],
+            [Phrase.Guide] = [
+                "Co-op guide", "Koop-Hilfe", "Guía de cooperación", "Guide de coopération", "Guida cooperativa", "協力プレイガイド",
+                "협동 플레이 안내", "Poradnik współpracy", "Guia cooperativo", "Как играть вместе", "Ortak oyun rehberi", "联机指南", "連線指南",
+            ],
+            [Phrase.GuideDoor] = [
+                "Doors", "Türen", "Puertas", "Portes", "Porte", "扉", "문", "Drzwi", "Portas", "Двери", "Kapılar", "集合过门", "集合進門",
+            ],
+            [Phrase.GuideDoorBody] = [
+                "Wait at the same door. Press again or walk away to cancel.",
+                "Wartet an derselben Tür. Zum Abbrechen erneut drücken oder weggehen.",
+                "Esperad en la misma puerta. Pulsa otra vez o aléjate para cancelar.",
+                "Attendez à la même porte. Appuyez à nouveau ou éloignez-vous pour annuler.",
+                "Aspettate alla stessa porta. Premi di nuovo o allontanati per annullare.", "同じ扉で待機。もう一度押すか離れるとキャンセル",
+                "같은 문에서 대기하세요. 다시 누르거나 멀어지면 취소됩니다",
+                "Czekajcie przy tych samych drzwiach. Naciśnij ponownie lub odejdź, aby anulować.",
+                "Aguardem na mesma porta. Aperte de novo ou afaste-se para cancelar.",
+                "Соберитесь у одной двери. Для отмены нажмите ещё раз или отойдите.",
+                "Aynı kapıda bekleyin. İptal için tekrar bas veya uzaklaş.", "在同一扇门前按交互键集合  再按一次或走远即可取消",
+                "在同一扇門前按互動鍵集合，再按一次或走遠即可取消",
+            ],
+            [Phrase.GuideRescue] = [
+                "Rescue", "Rettung", "Rescate", "Sauvetage", "Soccorso", "救助", "구조", "Ratunek", "Resgate", "Спасение", "Kurtarma",
+                "救援队友", "救援隊友",
+            ],
+            [Phrase.GuideRescueBody] = [
+                "You have 30s. Stand nearby and hold interact for 1.5s to revive a player.",
+                "Du hast 30 Sek. Halte daneben 1,5 Sek. Interagieren, um zu helfen.",
+                "Tienes 30 s. Mantén interactuar 1,5 s junto al compañero caído.",
+                "Vous avez 30 s. Maintenez Interagir à proximité pendant 1,5 s.",
+                "Hai 30 s. Tieni premuto Interagisci per 1,5 s vicino al compagno.", "30秒以内に仲間の近くで調べるを1.5秒長押し",
+                "30초 안에 동료 옆에서 상호작용을 1.5초 동안 누르세요", "Masz 30 s. Przytrzymaj interakcję przez 1,5 s obok gracza.",
+                "Você tem 30 s. Segure interagir por 1,5 s ao lado do aliado.",
+                "За 30 с подойдите к игроку и удерживайте действие 1,5 с.",
+                "30 sn içinde yanına gel ve etkileşimi 1,5 sn basılı tut.", "倒地后 30 秒内靠近队友  按住交互键 1.5 秒救起",
+                "倒地後 30 秒內靠近隊友，按住互動鍵 1.5 秒救起",
+            ],
+            [Phrase.GuideLoot] = [
+                "Loot", "Beute", "Botín", "Butin", "Bottino", "アイテム", "전리품", "Łupy", "Espólios", "Добыча", "Ganimet", "物品分配",
+                "物品分配",
+            ],
+            [Phrase.GuideLootBody] = [
+                "Ground gear is shared. Scrolls, cells and gold are personal.",
+                "Ausrüstung am Boden ist geteilt. Schriftrollen, Zellen und Gold sind persönlich.",
+                "El equipo del suelo se comparte. Los pergaminos, células y oro son individuales.",
+                "Équipement au sol en commun. Parchemins, cellules et or pour chacun.",
+                "Equipaggiamento a terra condiviso. Pergamene, cellule e oro personali.", "床の装備は共有。スクロール、セル、ゴールドは個人用",
+                "바닥의 장비는 공유합니다. 두루마리, 세포, 금은 각자 획득합니다", "Sprzęt na ziemi jest wspólny. Zwoje, komórki i złoto są osobiste.",
+                "Equipamento no chão é compartilhado. Pergaminhos, células e ouro são individuais.",
+                "Снаряжение на земле общее. Свитки, клетки и золото у каждого свои.",
+                "Yerdeki ekipman ortak. Parşömen, hücre ve altın kişiseldir.", "地上的装备由全队共享  卷轴、细胞和金币各自拾取",
+                "地上的裝備由全隊共享，卷軸、細胞和金幣各自拾取",
+            ],
+            [Phrase.GuideProgress] = [
+                "Progress", "Fortschritt", "Progreso", "Progression", "Progressi", "進行状況", "진행도", "Postępy", "Progresso",
+                "Прогресс", "İlerleme", "开局进度", "開局進度",
+            ],
+            [Phrase.GuideProgressBody] = [
+                "Start with shared unlocks and the lowest number of boss cells.",
+                "Nur gemeinsame Freischaltungen und die niedrigste Bosszellenzahl zählen.",
+                "Se usan los desbloqueos comunes y el mínimo de células de jefe.",
+                "Seuls les éléments débloqués par tous et le minimum de cellules de boss comptent.",
+                "Usate gli sblocchi comuni e il numero minimo di cellule del boss.", "全員が解除したものと最少のボスセル数で開始",
+                "모두가 잠금 해제한 항목과 가장 적은 보스 세포 수로 시작합니다", "Gracie ze wspólnymi odblokowaniami i najmniejszą liczbą komórek bossa.",
+                "Use os desbloqueios comuns e o menor número de células de chefe.",
+                "Доступно открытое всеми и наименьшее число клеток босса.",
+                "Ortak açılanlarla ve en az patron hücresiyle başlarsınız.", "从全员已解锁的内容开始  Boss 细胞数取队伍最低值",
+                "從全員已解鎖的內容開始，Boss 細胞數取全員最低值",
+            ],
+            [Phrase.NewRunWarning] = [
+                "Start a new run and end this one?", "Aktuellen Lauf ersetzen?", "¿Sustituir la partida actual?",
+                "Remplacer la partie en cours ?", "Sostituire la partita attuale?", "今のランを終了して新しく開始しますか?",
+                "현재 게임을 끝내고 새 게임을 시작할까요?", "Zastąpić bieżącą grę nową?", "Substituir a partida atual?",
+                "Заменить текущий забег новым?", "Mevcut oyunun yerine yenisi başlasın mı?", "要结束当前进度并开新一局吗?", "要結束目前的遊戲並開始新的一局嗎?",
+            ],
+            [Phrase.IncompatibleRoom] = [
+                "Use the same version of RingoMP as the host", "Verwende dieselbe RingoMP-Version wie der Host",
+                "Usa la misma versión de RingoMP que el anfitrión", "Utilisez la même version de RingoMP que l'hôte",
+                "Usa la stessa versione di RingoMP dell'host", "ホストと同じバージョンの RingoMP が必要です", "방장과 같은 버전의 RingoMP가 필요합니다",
+                "Użyj tej samej wersji RingoMP co host", "Use a mesma versão do RingoMP do anfitrião",
+                "Нужна та же версия RingoMP, что и у хоста", "Kurucuyla aynı RingoMP sürümünü kullan", "请与房主使用相同版本的 RingoMP",
+                "請與房主使用相同版本的 RingoMP",
+            ],
+            [Phrase.BrowseRooms] = [
+                "Browse rooms", "Räume ansehen", "Ver salas", "Voir les salons", "Sfoglia stanze", "ルームを探す", "방 찾기",
+                "Przeglądaj pokoje", "Ver salas", "Список комнат", "Odalara göz at", "浏览房间", "查看房間",
+            ],
+            [Phrase.NextPage] = [
+                "Next page", "Nächste Seite", "Página siguiente", "Page suivante", "Pagina successiva", "次のページ", "다음 페이지",
+                "Następna strona", "Próxima página", "Следующая страница", "Sonraki sayfa", "下一页", "下一頁",
+            ],
+            [Phrase.PreviousPage] = [
+                "Previous page", "Vorige Seite", "Página anterior", "Page précédente", "Pagina precedente", "前のページ", "이전 페이지",
+                "Poprzednia strona", "Página anterior", "Предыдущая страница", "Önceki sayfa", "上一页", "上一頁",
+            ],
+            [Phrase.HostUnavailable] = [
+                "No response from the host. Try joining again.", "Host antwortet nicht. Erneut beitreten.",
+                "El anfitrión no responde. Vuelve a entrar.", "L'hôte ne répond pas. Réessayez de rejoindre le salon.",
+                "L'host non risponde. Prova a rientrare.", "ホストからの応答がありません。もう一度参加してください", "방장이 응답하지 않습니다. 다시 참가하세요",
+                "Host nie odpowiada. Spróbuj dołączyć ponownie.", "O anfitrião não responde. Tente entrar de novo.",
+                "Хост не отвечает. Попробуйте войти ещё раз.", "Kurucu yanıt vermiyor. Tekrar katılmayı dene.", "房主没有响应  请重新加入房间",
+                "房主沒有回應，請重新加入房間",
+            ],
+            [Phrase.LeaveForSolo] = [
+                "Leave the room to play solo?", "Raum verlassen und allein spielen?", "¿Salir para jugar en solitario?",
+                "Quitter le salon pour jouer en solo ?", "Uscire per giocare in solitaria?", "ルームを出て一人でプレイしますか?",
+                "방을 나가 혼자 플레이할까요?", "Opuścić pokój i grać solo?", "Sair da sala para jogar sozinho?",
+                "Выйти из комнаты и играть одному?", "Odadan ayrılıp tek başına oyna?", "退出房间并切换到单人游戏?", "退出房間並切換到單人遊戲?",
+            ],
+            [Phrase.YouLeft] = [
+                "You left the room", "Du hast den Raum verlassen", "Has salido de la sala", "Vous avez quitté le salon",
+                "Hai lasciato la stanza", "ルームを退出しました", "방에서 나왔습니다", "Opuszczono pokój", "Você saiu da sala",
+                "Вы вышли из комнаты", "Odadan ayrıldın", "你已退出房间", "你已退出房間",
+            ],
+            [Phrase.NowHosting] = [
+                "You are now the host", "Du bist jetzt der Host", "Ahora eres el anfitrión", "Vous êtes maintenant l'hôte",
+                "Ora sei l'host", "あなたがホストになりました", "방장이 되었습니다", "Teraz jesteś hostem", "Você é o novo anfitrião", "Теперь вы хост",
+                "Artık kurucu sensin", "你已成为新房主", "你已成為新房主",
+            ],
         };
+
+        internal static Func<string> Language { get; set; } = () => "en";
+        internal static Func<char, bool> HasGlyph { get; set; } = _ => true;
+        internal static Func<string, string?> BiomeName { get; set; } = _ => null;
+
+        public static string LevelName(string id) => string.IsNullOrWhiteSpace(id) ? "" :
+            Drawable(id.Length <= 64 ? BiomeName(id) ?? id : id, 22);
 
         static string Current
         {
             get
             {
-                var language = Lang.Class.LANG?.ToString() ?? "en";
+                var language = Language();
                 return Aliases.GetValueOrDefault(language, language);
             }
         }
@@ -680,16 +1004,24 @@ namespace RingoMP
             {
                 text = In("en", phrase);
             }
-            return string.Format(text, values);
+            return values.Length == 0 ? text : string.Format(text, values);
         }
 
         /// What came from outside the game, like a player's name, may hold letters
         /// the font lacks. They would simply vanish, so they show as a question mark.
-        public static string Drawable(string text) =>
-            new([.. text.Select(letter => Font?.hasChar(letter) != false ? letter : '?')]);
+        public static string Drawable(string text, int maxLength = 24) =>
+            PlayerText.Display(text, maxLength, HasGlyph);
 
-        static Font? Font => Assets.Class.font18;
-
-        static bool CanDraw(string text) => Font == null || text.All(letter => letter == '{' || letter == '}' || Font.hasChar(letter));
+        static bool CanDraw(string text)
+        {
+            foreach (var letter in text)
+            {
+                if (letter is not ('{' or '}') && !HasGlyph(letter))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 }

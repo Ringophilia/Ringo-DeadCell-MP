@@ -4,7 +4,6 @@ using dc.pr;
 using dc.tool.atk;
 using HaxeProxy.Runtime;
 using ModCore.Storage;
-using ModCore.Utilities;
 using RingoMP.Net;
 
 namespace RingoMP
@@ -28,7 +27,7 @@ namespace RingoMP
 
         /// What the partner wears, where this game has it. The game draws a hero in
         /// what the local save says, so that is swapped while this hero is drawn.
-        public (string? Skin, string? Head)? Outfit { get; set; }
+        public (dc.String? Skin, dc.String? Head)? Outfit { get; set; }
 
         /// Its player is somewhere else, in a side room or still on the way here.
         public bool Away { get; private set; }
@@ -48,51 +47,65 @@ namespace RingoMP
         {
             PreUpdates++;
             Input.Update();
-            Dressed(base.preUpdate);
+            using var outfit = Dress();
+            base.preUpdate();
         }
 
         public override void fixedUpdate()
         {
             FixedUpdates++;
-            Dressed(base.fixedUpdate);
+            using var outfit = Dress();
+            base.fixedUpdate();
         }
 
-        public override void postUpdate() => Dressed(base.postUpdate);
-
-        public override void initGfx() => Dressed(base.initGfx);
-
-        /// Builds this hero's graphics again in its outfit.
-        public void Redress() => Dressed(() =>
+        public override void postUpdate()
         {
+            using var outfit = Dress();
+            base.postUpdate();
+        }
+
+        public override void initGfx()
+        {
+            using var outfit = Dress();
+            base.initGfx();
+        }
+
+        public void Redress()
+        {
+            using var outfit = Dress();
             disposeGfx();
-            initGfx();
-        });
+            base.initGfx();
+        }
 
-        void Dressed(Action body)
+        // The same outfit is worn for hundreds of updates. The strings already
+        // belong to the game and the swap scope needs no per-frame delegate.
+        OutfitScope Dress()
         {
-            var user = Game.Class.ME?.user;
-            if (Outfit is not { } outfit || user == null)
+            if (Outfit is not { } outfit || Game.Class.ME?.user is not { } user)
             {
-                body();
-                return;
+                return default;
             }
-            var (skin, head) = (user.heroSkin, user.heroHeadSkin);
+            var scope = new OutfitScope(user, user.heroSkin, user.heroHeadSkin);
             if (outfit.Skin != null)
             {
-                user.heroSkin = outfit.Skin.AsHaxeString();
+                user.heroSkin = outfit.Skin;
             }
             if (outfit.Head != null)
             {
-                user.heroHeadSkin = outfit.Head.AsHaxeString();
+                user.heroHeadSkin = outfit.Head;
             }
-            try
+            return scope;
+        }
+
+        readonly ref struct OutfitScope(User user, dc.String skin, dc.String head)
+        {
+            public void Dispose()
             {
-                body();
-            }
-            finally
-            {
-                user.heroSkin = skin;
-                user.heroHeadSkin = head;
+                if (user != null)
+                {
+                    user.heroSkin = skin;
+                    user.heroHeadSkin = head;
+                }
             }
         }
 
@@ -105,7 +118,7 @@ namespace RingoMP
             {
                 return;
             }
-            Input.HeldMask = state.Held;
+            Input.HeldMask = state.Down == DownState.Standing && !Away ? state.Held : 0;
             life = state.Life;
             dir = state.Dir;
             var drift = System.Math.Abs(cx + xr - state.Cx - state.Xr) + System.Math.Abs(cy + yr - state.Cy - state.Yr);
@@ -179,9 +192,30 @@ namespace RingoMP
             Away = away;
             Input.ReleaseAll();
             set_targetable(!away && !Downed);
+            visible = !away;
+            ShowGraphics(!away);
+        }
+
+        // The game's render pass can restore the sprite after a visibility
+        // change, including when a link drops in the middle of an animation.
+        public override void beforeRender()
+        {
+            base.beforeRender();
+            if (Away)
+            {
+                ShowGraphics(false);
+            }
+        }
+
+        void ShowGraphics(bool show)
+        {
             if (spr != null)
             {
-                spr.visible = !away;
+                spr.visible = show;
+            }
+            if (gameplayLabel != null)
+            {
+                gameplayLabel.visible = show;
             }
         }
 

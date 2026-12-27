@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ModSource>../../mod/RingoMP</ModSource>
+  </PropertyGroup>
+
+  <!-- Run the same code without a game installation, Steam or NuGet packages. -->
+  <ItemGroup>
+    <Compile Include="$(ModSource)/LobbyPage.cs;$(ModSource)/PlayerText.cs;$(ModSource)/Translations.cs" />
+    <Compile Include="$(ModSource)/Net/DoorVote.cs;$(ModSource)/Net/RescueHold.cs;$(ModSource)/Net/RoomDirectory.cs" />
+    <Compile Include="$(ModSource)/Net/Packets.cs;$(ModSource)/Net/PacketRules.cs;$(ModSource)/Net/LoadoutData.cs" />
+  </ItemGroup>
+</Project>

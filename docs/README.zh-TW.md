@@ -11,7 +11,7 @@
 這是快速指南。完整說明、運作原理與建置方式請看 [English README](../README.md)。
 
 > [!WARNING]
-> **早期預覽版。** 所有功能都通過了單機雙開的自動化測試，但**還沒有在兩個真實 Steam 帳號之間連線過**。可能會當機、連不上或不同步，開始前請備份存檔。
+> **早期預覽版。** 已在同一台電腦上同時執行最多四個遊戲實例進行測試。**還沒有在兩個真實 Steam 帳號之間連線過**。可能會當機、連不上或不同步，開始前請備份存檔。
 
 ## 功能
 
@@ -28,8 +28,10 @@
 
 ## 安裝
 
+所有玩家請安裝同一版本。0.5.0 的進門通訊協定已更新，無法加入 0.4.0 的房間。
+
 1. 每位玩家都需要 Steam 正版《死亡細胞》v35 與 [Dead Cells Core Modding](https://github.com/dead-cells-core-modding/core) 35.14.2。
-2. 從 [Releases](https://github.com/Ringophilia/Ringo-DeadCell-MP/releases) 下載 `RingoMP-v0.4.0.zip`，把 `RingoMP` 資料夾放進遊戲目錄的 `coremod\mods\`。
+2. 從 [Releases](https://github.com/Ringophilia/Ringo-DeadCell-MP/releases) 下載 `RingoMP-v*.zip`，把 `RingoMP` 資料夾放進遊戲目錄的 `coremod\mods\`。
 3. 備份存檔：`Steam\userdata\<你的ID>\588650\remote`。
 4. 執行 `coremod\core\host\startup\DeadCellsModding.exe` 啟動遊戲。
 
@@ -40,6 +42,8 @@
 3. 好友加入後，房主選擇 **開始新遊戲**、**繼續存檔** 或 **開始每日挑戰**，所有人會自動跟上。Boss Rush 從遊戲裡它的門進入，同樣所有人一起。
 
 大廳和遊戲的設定選單是同一種介面：可以用滑鼠點選，也可以用鍵盤或手把移動、確認。局內的暫停選單也有 **多人遊戲**，打開的是同一個大廳。進出子房間（挑戰房、銀行等）的門和過關的門一樣，大家一起進出。
+
+可從 **連線指南** 查看集合、救援與物品分配規則。房間較多時可選 **查看房間** 翻頁，或選 **只看好友房間**。**返回** 會保留連線。房主可在 **管理房間** 中調整可見範圍與鎖定狀態，退出房間和移出隊友都需要再次確認。
 
 ## 已知限制
 

@@ -5,12 +5,20 @@
 # RINGO_VISIBLE=1 runs them on the normal desktop instead, for looking at them.
 # DEADCELLS_DIR says where the game is installed, if not in the default Steam library.
 
-$GameDir = if ($env:DEADCELLS_DIR) { $env:DEADCELLS_DIR } else { 'C:\Program Files (x86)\Steam\steamapps\common\Dead Cells' }
+$GameDir = if ($env:DEADCELLS_DIR) {
+    $env:DEADCELLS_DIR
+} elseif ($env:DCCM_MDK_ROOT) {
+    [IO.Path]::GetFullPath((Join-Path $env:DCCM_MDK_ROOT '..\..\..'))
+} else {
+    'C:\Program Files (x86)\Steam\steamapps\common\Dead Cells'
+}
 
-Add-Type -TypeDefinition @'
+if (-not ('HiddenGame' -as [type])) {
+    Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 
 public static class HiddenGame
@@ -19,6 +27,7 @@ public static class HiddenGame
     const uint CreateNoWindow = 0x08000000;
     const uint BelowNormalPriority = 0x00004000;
     const uint KillOnJobClose = 0x2000;
+    const int UseStdHandles = 0x100;
     const int ExtendedLimitInformation = 9;
     const string DesktopName = "RingoTests";
 
@@ -79,7 +88,7 @@ public static class HiddenGame
         if (!ok) throw new Win32Exception();
     }
 
-    public static Process Start(string exe, string arguments, string directory)
+    public static Process Start(string exe, string arguments, string directory, string consoleLog)
     {
         if (desktop == IntPtr.Zero)
         {
@@ -91,22 +100,44 @@ public static class HiddenGame
             Check(SetInformationJobObject(job, ExtendedLimitInformation, ref limits, Marshal.SizeOf(limits)));
         }
         var startup = new StartupInfo { cb = Marshal.SizeOf(typeof(StartupInfo)), lpDesktop = "WinSta0\\" + DesktopName };
-        ProcessInformation info;
-        Check(CreateProcessW(exe, "\"" + exe + "\" " + arguments, IntPtr.Zero, IntPtr.Zero, false,
-            CreateNoWindow | BelowNormalPriority, IntPtr.Zero, directory, ref startup, out info));
-        Check(AssignProcessToJobObject(job, info.hProcess));
-        var process = Process.GetProcessById(info.dwProcessId);
-        CloseHandle(info.hThread);
-        CloseHandle(info.hProcess);
-        return process;
+        using (var output = String.IsNullOrEmpty(consoleLog) ? null :
+            new FileStream(consoleLog, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Inheritable))
+        {
+            if (output != null)
+            {
+                startup.dwFlags |= UseStdHandles;
+                startup.hStdError = startup.hStdOutput = output.SafeFileHandle.DangerousGetHandle();
+            }
+            ProcessInformation info;
+            Check(CreateProcessW(exe, "\"" + exe + "\" " + arguments, IntPtr.Zero, IntPtr.Zero, output != null,
+                CreateNoWindow | BelowNormalPriority, IntPtr.Zero, directory, ref startup, out info));
+            try
+            {
+                Check(AssignProcessToJobObject(job, info.hProcess));
+                var process = Process.GetProcessById(info.dwProcessId);
+                // Retain a handle so ExitCode still works if the game ends between polls.
+                process.EnableRaisingEvents = true;
+                return process;
+            }
+            finally
+            {
+                CloseHandle(info.hThread);
+                CloseHandle(info.hProcess);
+            }
+        }
     }
 }
 '@
+}
 
-function Start-TestGame([string]$Startup, [string]$Arguments = '') {
+function Start-TestGame([string]$Startup, [string]$Arguments = '', [string]$ConsoleLog = '') {
     $exe = "$Startup\DeadCellsModding.exe"
-    if ($env:RINGO_VISIBLE) { return Start-Process $exe -ArgumentList $Arguments -WorkingDirectory $Startup -PassThru }
-    [HiddenGame]::Start($exe, $Arguments, $Startup)
+    if ($env:RINGO_VISIBLE -eq '1') {
+        $options = @{ FilePath = $exe; WorkingDirectory = $Startup; PassThru = $true }
+        if ($Arguments) { $options.ArgumentList = $Arguments }
+        return Start-Process @options
+    }
+    [HiddenGame]::Start($exe, $Arguments, $Startup, $ConsoleLog)
 }
 
 # Only ever stops the games given to it: the user may be playing on this machine.

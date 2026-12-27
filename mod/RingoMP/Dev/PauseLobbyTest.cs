@@ -1,6 +1,5 @@
 using dc;
 using dc.pr;
-using dc.tool;
 using dc.ui.pause;
 using Serilog;
 
@@ -9,7 +8,7 @@ namespace RingoMP.Dev
     /// For tests: starts a run, opens the pause menu, then the lobby from its
     /// Multiplayer entry, then goes back, taking a picture at each step. Nobody can
     /// press a key in a game on a hidden desktop, or see what it shows.
-    public sealed class PauseLobbyTest
+    public sealed class PauseLobbyTest : IScenario
     {
         const double SettleSeconds = 3;
 
@@ -26,8 +25,6 @@ namespace RingoMP.Dev
             this.log = log;
             this.pictures = pictures;
             steps = Run().GetEnumerator();
-            // The run is a throwaway, and the save must not hear of it.
-            Hook__Save.save += (_, _, _) => { };
         }
 
         public void Update(double dt)

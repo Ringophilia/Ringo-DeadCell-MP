@@ -30,6 +30,8 @@ namespace RingoMP.Net
         PeerGone,
         // What one player sent, passed on by the host to the others: their number, then the packet.
         Relay,
+        // Host commits or abandons one numbered door proposal.
+        ExitFinish,
     }
 
     /// One hero's state, sent 30 times a second by the player who owns it.
@@ -105,6 +107,8 @@ namespace RingoMP.Net
 
     public static class Packet
     {
+        public const int MaxBytes = 512 * 1024;
+
         public static byte[] Build(PacketType type, Action<BinaryWriter> body)
         {
             using var stream = new MemoryStream();

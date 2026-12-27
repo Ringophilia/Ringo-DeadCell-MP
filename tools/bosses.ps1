@@ -1,47 +1,49 @@
 # Runs the boss scenario once per boss level, each in a fresh game.
-# Usage: tools\bosses.ps1 [level ...]
-param([string[]]$Levels = @('Bridge', 'BeholderPit', 'TopClockTower', 'Throne', 'Giant', 'SwampHeart', 'GardenerStage', 'QueenArena', 'DeathArena', 'DookuArena', 'Observatory'))
-
-. "$PSScriptRoot\hidden-game.ps1"
+# Usage: tools\bosses.ps1 -Levels Bridge -Subject walk
+param(
+    [string[]]$Levels = @('Bridge', 'BeholderPit', 'TopClockTower', 'Throne', 'Giant', 'SwampHeart', 'GardenerStage', 'QueenArena', 'DeathArena', 'DookuArena', 'Observatory'),
+    [ValidateSet('walk','remote','main','retarget')][string]$Subject
+)
 
 $root = Split-Path $PSScriptRoot
-$core = "$GameDir\coremod"
-$startup = "$core\core\host\startup"
-$timeoutSeconds = 170
+$null = New-Item -ItemType Directory -Force -Path "$root\build"
 $report = "$root\build\boss-results.txt"
-
-$env:RINGO_SCENARIO = 'boss'
-
-function Read-Log {
-    # Only this run's log: the previous one would report an old "DONE".
-    $f = Get-ChildItem "$core\logs" -Filter 'log_2026*' | Where-Object { $_.CreationTime -ge $started } | Sort-Object CreationTime -Descending | Select-Object -First 1
-    if (-not $f) { return @() }
-    $s = [IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite,Delete')
-    $r = New-Object IO.StreamReader($s)
-    $t = $r.ReadToEnd()
-    $r.Close()
-    $t -split "`n"
-}
-
-foreach ($level in $Levels) {
-    $env:RINGO_BOSS_LEVEL = $level
-    $started = Get-Date
-    $game = Start-TestGame $startup
-    Start-Sleep 5
-    $state = 'running'
-    while ($state -eq 'running') {
-        Start-Sleep 2
-        if ($game.HasExited) { $state = 'CRASH' }
-        elseif ((Read-Log) -match 'RINGO DONE') { $state = 'finished' }
-        elseif (((Get-Date) - $started).TotalSeconds -gt $timeoutSeconds) { $state = 'TIMEOUT' }
+$previous = $env:RINGO_BOSS_LEVEL
+$previousSubject = $env:RINGO_BOSS_SUBJECT
+$failures = @()
+try {
+    if ($Subject) { $env:RINGO_BOSS_SUBJECT = $Subject }
+    foreach ($level in $Levels) {
+        $env:RINGO_BOSS_LEVEL = $level
+        $state = 'finished'
+        $log = [Collections.Generic.List[string]]::new()
+        try {
+            & "$PSScriptRoot\game-test.ps1" -Scenario boss -Players 1 -Seconds 170 -FullOutput |
+                ForEach-Object { $log.Add([string]$_) }
+            # Forcing setReady() can leave an entrance's AI lock intact. Do
+            # not mistake a completed script for a boss that fought back.
+            $hits = @($log | Select-String 'boss hit RemoteHero').Count
+            if ($env:RINGO_BOSS_SUBJECT -eq 'retarget' -and -not ($log -match 'boss CHECK ok')) {
+                throw 'The replacement target was not verified'
+            }
+            if ($log -match 'forcing boss ready|stuck in cinematic|closing cinematic') {
+                $state = "forced entry, remote hit events=$hits"
+            } elseif ($log -match "boss ready by the game") {
+                $state = "normal entry, remote hit events=$hits"
+            } else {
+                throw 'No boss entry was observed'
+            }
+        } catch {
+            $failures += $level
+            $state = $_.Exception.Message
+        }
+        Add-Content -LiteralPath $report -Value "=== $level : $state" -Encoding UTF8
+        $log | Add-Content -LiteralPath $report -Encoding UTF8
+        Write-Output "$level : $state"
     }
-    $log = Read-Log
-    Stop-TestGame $game
-    Add-Content $report "=== $level : $state"
-    $log | Where-Object { $_ -match 'RINGO (arrived|forcing|boss|after|travel|stuck|hero focus|t=)|\bERR\b|\bFTL\b|\bWRN\b' } | ForEach-Object { Add-Content $report $_.Trim() }
-    if ($state -ne 'finished') {
-        $log | Select-String 'Haxe!|hashlink exception' | Select-Object -First 6 | ForEach-Object { Add-Content $report ('  ' + $_.Line.Trim()) }
-    }
-    Write-Output "$level : $state"
+} finally {
+    $env:RINGO_BOSS_LEVEL = $previous
+    $env:RINGO_BOSS_SUBJECT = $previousSubject
 }
+if ($failures.Count) { throw "Boss scenarios failed: $($failures -join ', ')" }
 Write-Output 'BOSSES FINISHED'
